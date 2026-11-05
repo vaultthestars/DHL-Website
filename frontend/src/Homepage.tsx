@@ -2,7 +2,7 @@ import { stringify } from 'querystring';
 import React, { useState, Dispatch, SetStateAction, useEffect, useCallback } from 'react';
 import {Dstring, Hstring, Lstring} from "./LetterData";
 import App from "./App"
-import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, WHATSAPP_SCANNER_PAGE, SPELLING_BEE_PAGE} from "./App"
+import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, WHATSAPP_SCANNER_PAGE, SPELLING_BEE_PAGE, CALENDAR_BRICK_PAGE} from "./App"
 import { Button } from './button';
 import { Viewport } from './hooks/useWindowSize';
 import { MobileHomeHero } from './components/MobileHomeHero';
@@ -162,6 +162,24 @@ export default function Homepage(Timer: number, setPage: pagesetter, mousePositi
                 />
                 <path d="M12 5.5v7.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
                 <circle cx="12" cy="16.75" r="1.35" fill="currentColor" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="homepage-graphics-btn"
+              onClick={() => setPage(CALENDAR_BRICK_PAGE)}
+              aria-label="Calendar brick"
+              title="Calendar brick"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <rect x="3.5" y="5" width="17" height="15" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.75" />
+                <path d="M3.5 9.5h17" stroke="currentColor" strokeWidth="1.75" />
+                <path d="M8 3.5v3M16 3.5v3" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                <rect x="6.5" y="12" width="2.2" height="2.2" fill="currentColor" opacity="0.9" />
+                <rect x="10.9" y="12" width="2.2" height="2.2" fill="currentColor" opacity="0.55" />
+                <rect x="15.3" y="12" width="2.2" height="2.2" fill="currentColor" opacity="0.75" />
+                <rect x="6.5" y="16" width="2.2" height="2.2" fill="currentColor" opacity="0.4" />
+                <rect x="10.9" y="16" width="2.2" height="2.2" fill="currentColor" opacity="0.85" />
               </svg>
             </button>
             </div>

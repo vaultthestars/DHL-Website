@@ -2387,3 +2387,421 @@
   }
 }
 
+/* —— Calendar brick —— */
+.calendar-brick {
+  height: 100dvh;
+  max-height: 100dvh;
+  overflow: hidden;
+  background: #0a0a0a;
+  color: #f2f2f2;
+  display: flex;
+  flex-direction: column;
+}
+
+.calendar-brick__layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) minmax(0, 1fr) 6px var(--people-w, 280px);
+  gap: 0;
+}
+
+.calendar-brick__divider {
+  width: 6px;
+  cursor: col-resize;
+  background: #1a1a1a;
+  border-left: 1px solid #2a2a2a;
+  border-right: 1px solid #2a2a2a;
+  touch-action: none;
+}
+
+.calendar-brick__divider:hover,
+.calendar-brick__divider:active {
+  background: #2a3a4a;
+}
+
+.calendar-brick__labels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.calendar-brick__stage:not(.calendar-brick__stage--volume) .calendar-brick__labels {
+  /* Mosaic labels track the viewport via left/top set in JS */
+  inset: auto;
+}
+
+.calendar-brick__sidebar {
+  padding: 0.85rem 1rem 1.25rem;
+  border-right: 1px solid #222;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  background: #0e0e0e;
+}
+
+.calendar-brick__lede {
+  margin: 0;
+  font: 400 0.82rem/1.45 Helvetica, Arial, sans-serif;
+  color: #aaa;
+}
+
+.calendar-brick__drop {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 1rem 0.85rem;
+  border: 1px dashed #3a3a3a;
+  background: #121212;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.calendar-brick__drop:hover,
+.calendar-brick__drop.is-dragging {
+  border-color: #9ad0ff;
+  background: #151a1f;
+}
+
+.calendar-brick__drop strong {
+  font: 600 0.85rem/1.3 Helvetica, Arial, sans-serif;
+  color: #f2f2f2;
+}
+
+.calendar-brick__drop span {
+  font: 400 0.75rem/1.35 Helvetica, Arial, sans-serif;
+  color: #888;
+}
+
+.calendar-brick__hint {
+  margin-top: 0.35rem !important;
+  color: #666 !important;
+}
+
+.calendar-brick__file {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.calendar-brick__zoom {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.5rem;
+  align-items: center;
+  font: 500 0.75rem/1 Helvetica, Arial, sans-serif;
+  color: #999;
+}
+
+.calendar-brick__zoom input[type="range"] {
+  width: 100%;
+  accent-color: #9ad0ff;
+}
+
+.calendar-brick__zoom em {
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+  color: #ccc;
+  min-width: 2.4rem;
+  max-width: 6.5rem;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.calendar-brick__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.calendar-brick__controls-label {
+  font: 500 0.72rem/1 Helvetica, Arial, sans-serif;
+  color: #777;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.calendar-brick__seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  background: #1a1a1a;
+  border: 1px solid #2a2a2a;
+  padding: 2px;
+}
+
+.calendar-brick__seg button {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: #888;
+  font: 600 0.72rem/1 Helvetica, Arial, sans-serif;
+  padding: 0.45rem 0.25rem;
+  cursor: pointer;
+  text-transform: capitalize;
+}
+
+.calendar-brick__seg button.is-active {
+  background: #243040;
+  color: #9ad0ff;
+}
+
+.calendar-brick__seg button:hover:not(.is-active) {
+  color: #ccc;
+}
+
+.calendar-brick__today {
+  appearance: none;
+  border: 1px solid #3a3a3a;
+  background: #151515;
+  color: #ddd;
+  font: 600 0.75rem/1 Helvetica, Arial, sans-serif;
+  padding: 0.55rem 0.7rem;
+  cursor: pointer;
+  text-align: left;
+}
+
+.calendar-brick__today:hover {
+  border-color: #9ad0ff;
+  color: #9ad0ff;
+}
+
+.calendar-brick__meta,
+.calendar-brick__status {
+  margin: 0;
+  font: 400 0.72rem/1.45 Helvetica, Arial, sans-serif;
+  color: #888;
+  word-break: break-word;
+}
+
+.calendar-brick__meta code {
+  font-size: 0.7rem;
+  color: #c8e6ff;
+}
+
+.calendar-brick__error {
+  margin: 0;
+  font: 500 0.75rem/1.4 Helvetica, Arial, sans-serif;
+  color: #ff8a8a;
+}
+
+.calendar-brick__stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: #0a0a0a;
+}
+
+.calendar-brick__stage--volume {
+  overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+.calendar-brick__spacer {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+.calendar-brick__canvas {
+  display: block;
+  cursor: crosshair;
+}
+
+.calendar-brick__canvas--virt {
+  position: absolute;
+  z-index: 1;
+}
+
+.calendar-brick__canvas--mosaic {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  cursor: crosshair;
+  /* left/top/size set in JS to the visible viewport */
+  touch-action: pan-x pan-y;
+}
+
+.calendar-brick__canvas--orbit {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+
+.calendar-brick__canvas--orbit:active {
+  cursor: grabbing;
+}
+
+.calendar-brick__empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  min-height: 240px;
+  font: 400 0.9rem/1.4 Helvetica, Arial, sans-serif;
+  color: #555;
+  padding: 2rem;
+  text-align: center;
+}
+
+.calendar-brick__tip {
+  position: fixed;
+  z-index: 50;
+  max-width: 260px;
+  padding: 0.55rem 0.7rem;
+  background: rgba(18, 18, 18, 0.96);
+  border: 1px solid #333;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.calendar-brick__tip strong {
+  font: 600 0.78rem/1.3 Helvetica, Arial, sans-serif;
+  color: #f2f2f2;
+}
+
+.calendar-brick__tip span {
+  font: 400 0.7rem/1.35 Helvetica, Arial, sans-serif;
+  color: #9ad0ff;
+}
+
+.calendar-brick__people {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: 0;
+  background: #0c0c0c;
+  overflow: hidden;
+}
+
+.calendar-brick__people-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.7rem 0.85rem 0.35rem;
+}
+
+.calendar-brick__people-head h2 {
+  margin: 0;
+  font: 700 0.78rem/1 Helvetica, Arial, sans-serif;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #ccc;
+}
+
+.calendar-brick__physics-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font: 500 0.72rem/1 Helvetica, Arial, sans-serif;
+  color: #999;
+  cursor: pointer;
+}
+
+.calendar-brick__physics-toggle input {
+  accent-color: #9ad0ff;
+}
+
+.calendar-brick__people-caption {
+  margin: 0;
+  padding: 0 0.85rem 0.55rem;
+  font: 400 0.72rem/1.4 Helvetica, Arial, sans-serif;
+  color: #777;
+}
+
+.calendar-brick__people-stage {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  cursor: grab;
+  touch-action: none;
+  overflow: hidden;
+}
+
+.calendar-brick__people-stage:active {
+  cursor: grabbing;
+}
+
+.calendar-brick__people-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.calendar-brick__people-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 1rem;
+  text-align: center;
+  font: 400 0.8rem/1.4 Helvetica, Arial, sans-serif;
+  color: #555;
+}
+
+.calendar-brick__people-meta {
+  margin: 0;
+  padding: 0.45rem 0.85rem 0.7rem;
+  font: 400 0.68rem/1.35 Helvetica, Arial, sans-serif;
+  color: #666;
+  border-top: 1px solid #1c1c1c;
+}
+
+@media (max-width: 980px) {
+  .calendar-brick__layout {
+    grid-template-columns: minmax(180px, 220px) minmax(0, 1fr);
+  }
+
+  .calendar-brick__divider,
+  .calendar-brick__people {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .calendar-brick {
+    height: auto;
+    max-height: none;
+    overflow: auto;
+  }
+
+  .calendar-brick__layout {
+    grid-template-columns: 1fr;
+  }
+
+  .calendar-brick__sidebar {
+    border-right: none;
+    border-bottom: 1px solid #222;
+  }
+
+  .calendar-brick__stage {
+    min-height: 60vh;
+  }
+
+  .calendar-brick__people {
+    display: flex;
+    border-left: none;
+    border-top: 1px solid #222;
+    min-height: 280px;
+  }
+}
+

@@ -10,6 +10,7 @@ import Aboutpage from './pages/aboutpage';
 import GraphicsGenerator from './pages/graphicsGenerator';
 import WhatsAppScanner from './pages/whatsappScanner';
 import SpellingBee from './pages/spellingBee';
+import CalendarBrick from './pages/calendarBrick';
 import { Analytics } from "@vercel/analytics/react"
 import { useWindowSize, Viewport } from './hooks/useWindowSize';
 import { useStableViewport } from './hooks/useStableViewport';
@@ -52,12 +53,14 @@ export const pages = [{name: "MUSIC", page: musicpage},
 export const GRAPHICS_GENERATOR_PAGE = pages.length + 1;
 export const WHATSAPP_SCANNER_PAGE = pages.length + 2;
 export const SPELLING_BEE_PAGE = pages.length + 3;
+export const CALENDAR_BRICK_PAGE = pages.length + 4;
 
 const allPages = [
   ...pages,
   { name: "GRAPHICS", page: GraphicsGenerator },
   { name: "CHAT SCANNER", page: WhatsAppScanner },
   { name: "SPELLING BEE", page: SpellingBee },
+  { name: "CALENDAR BRICK", page: CalendarBrick },
 ];
 
 function returnpage(currpage: number, timer: number, setter: pagesetter, mouse: point, extravars: reactvar[], viewport: Viewport, layoutViewport: Viewport): JSX.Element{

@@ -321,6 +321,25 @@ function evenDimension(value: number): number {
   return rounded % 2 === 0 ? rounded : rounded + 1;
 }
 
+/** Prefer real MP4 from MediaRecorder when the browser can produce it (best A/V sync). */
+function pickMp4RecorderMimeType(): string {
+  if (typeof MediaRecorder === "undefined") {
+    return "";
+  }
+  const candidates = [
+    "video/mp4;codecs=avc1.42001E,mp4a.40.2",
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4;codecs=avc1,mp4a.40.2",
+    "video/mp4",
+  ];
+  for (const type of candidates) {
+    if (MediaRecorder.isTypeSupported(type)) {
+      return type;
+    }
+  }
+  return "";
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {
     window.setTimeout(resolve, Math.max(0, ms));
@@ -818,40 +837,70 @@ const BoundTimeField = ({
 
   const [draftHour, setDraftHour] = useState("");
   const [draftMinute, setDraftMinute] = useState("");
+  const hourInputRef = useRef<HTMLInputElement | null>(null);
   const minuteInputRef = useRef<HTMLInputElement | null>(null);
+  // While focused, drafts are the source of truth — never overwrite mid-keystroke
+  // from Rive (that was padding "1" → "01" and breaking "12" / "05" entry).
+  const hourFocusedRef = useRef(false);
+  const minuteFocusedRef = useRef(false);
 
   useEffect(() => {
-    if (hour !== null) {
-      setDraftHour(pad2(clampInt(Math.round(hour), 1, 12)));
+    if (hourFocusedRef.current || hour === null) {
+      return;
     }
+    setDraftHour(pad2(clampInt(Math.round(hour), 1, 12)));
   }, [hour]);
 
   useEffect(() => {
-    if (minute !== null) {
-      setDraftMinute(pad2(clampInt(Math.round(minute), 0, 59)));
+    if (minuteFocusedRef.current || minute === null) {
+      return;
     }
+    setDraftMinute(pad2(clampInt(Math.round(minute), 0, 59)));
   }, [minute]);
 
   const commitHour = (raw: string) => {
-    const digits = raw.replace(/\D/g, "");
+    const digits = raw.replace(/\D/g, "").slice(0, 2);
     if (!digits) {
       setDraftHour(pad2(hour ?? 12));
       return;
     }
-    const next = clampInt(Number(digits), 1, 12);
+    let n = Number(digits);
+    if (!Number.isFinite(n)) {
+      setDraftHour(pad2(hour ?? 12));
+      return;
+    }
+    // 0 / 00 → 12 (12-hour clock); 13+ clamped
+    if (n === 0) {
+      n = 12;
+    }
+    const next = clampInt(n, 1, 12);
     setHour(next);
     setDraftHour(pad2(next));
   };
 
   const commitMinute = (raw: string) => {
-    const digits = raw.replace(/\D/g, "");
+    const digits = raw.replace(/\D/g, "").slice(0, 2);
     if (digits === "") {
       setDraftMinute(pad2(minute ?? 0));
       return;
     }
-    const next = clampInt(Number(digits), 0, 59);
+    const n = Number(digits);
+    if (!Number.isFinite(n)) {
+      setDraftMinute(pad2(minute ?? 0));
+      return;
+    }
+    const next = clampInt(n, 0, 59);
     setMinute(next);
     setDraftMinute(pad2(next));
+  };
+
+  const focusMinutes = () => {
+    const el = minuteInputRef.current;
+    if (!el) {
+      return;
+    }
+    el.focus();
+    el.select();
   };
 
   const disabled = hour === null || minute === null || isAm === null;
@@ -863,37 +912,45 @@ const BoundTimeField = ({
         {/* Always-visible inputs (not nested in <button>) so iOS "Done" commits reliably. */}
         <div className="graphics-gen__time" role="group" aria-label="Time">
           <input
+            ref={hourInputRef}
             type="text"
             className="graphics-gen__time-input"
             value={draftHour}
             inputMode="numeric"
             pattern="[0-9]*"
+            autoComplete="off"
             enterKeyHint="next"
             maxLength={2}
             disabled={disabled}
             aria-label="Hour"
+            onFocus={(event) => {
+              hourFocusedRef.current = true;
+              event.currentTarget.select();
+            }}
             onChange={(event) => {
+              // Digits only; keep raw draft (no pad, no Rive write) until commit
               const next = event.target.value.replace(/\D/g, "").slice(0, 2);
               setDraftHour(next);
-              if (next !== "") {
-                const parsed = Number(next);
-                if (parsed >= 1 && parsed <= 12) {
-                  setHour(parsed);
-                }
-              }
               if (next.length === 2) {
                 commitHour(next);
-                minuteInputRef.current?.focus();
-                minuteInputRef.current?.select();
+                hourFocusedRef.current = false;
+                focusMinutes();
               }
             }}
-            onBlur={() => commitHour(draftHour)}
+            onBlur={(event) => {
+              hourFocusedRef.current = false;
+              commitHour(event.currentTarget.value);
+            }}
             onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === ":" || event.key === "ArrowRight") {
+              if (
+                event.key === "Enter" ||
+                event.key === ":" ||
+                event.key === "ArrowRight"
+              ) {
                 event.preventDefault();
-                commitHour(draftHour);
-                minuteInputRef.current?.focus();
-                minuteInputRef.current?.select();
+                commitHour((event.target as HTMLInputElement).value);
+                hourFocusedRef.current = false;
+                focusMinutes();
               }
             }}
           />
@@ -907,29 +964,50 @@ const BoundTimeField = ({
             value={draftMinute}
             inputMode="numeric"
             pattern="[0-9]*"
+            autoComplete="off"
             enterKeyHint="done"
             maxLength={2}
             disabled={disabled}
             aria-label="Minute"
+            onFocus={(event) => {
+              minuteFocusedRef.current = true;
+              event.currentTarget.select();
+            }}
             onChange={(event) => {
               const next = event.target.value.replace(/\D/g, "").slice(0, 2);
               setDraftMinute(next);
-              if (next !== "") {
-                const parsed = Number(next);
-                if (parsed >= 0 && parsed <= 59) {
-                  setMinute(parsed);
-                }
-              }
               if (next.length === 2) {
                 commitMinute(next);
               }
             }}
-            onBlur={() => commitMinute(draftMinute)}
+            onBlur={(event) => {
+              minuteFocusedRef.current = false;
+              commitMinute(event.currentTarget.value);
+            }}
             onKeyDown={(event) => {
+              const input = event.target as HTMLInputElement;
               if (event.key === "Enter") {
                 event.preventDefault();
-                commitMinute(draftMinute);
-                (event.target as HTMLInputElement).blur();
+                commitMinute(input.value);
+                minuteFocusedRef.current = false;
+                input.blur();
+              }
+              if (
+                event.key === "ArrowLeft" &&
+                (input.selectionStart ?? 0) === 0 &&
+                (input.selectionEnd ?? 0) === 0
+              ) {
+                event.preventDefault();
+                commitMinute(input.value);
+                minuteFocusedRef.current = false;
+                hourInputRef.current?.focus();
+                hourInputRef.current?.select();
+              }
+              if (event.key === "Backspace" && input.value === "") {
+                event.preventDefault();
+                minuteFocusedRef.current = false;
+                hourInputRef.current?.focus();
+                hourInputRef.current?.select();
               }
             }}
           />
@@ -2958,7 +3036,6 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
       langIndex: number
     ): Promise<Blob> => {
       spanish.value = language === "SPANISH";
-      // Keep master English/Spanish overlay in sync; secondary pane stays paused.
       setPreviewBool(masterVmi, false);
       setPreviewBool(secondaryRef.current?.viewModelInstance, false);
       reportProgress(langIndex, 0);
@@ -2967,6 +3044,181 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         throw new Error("Export cancelled.");
       }
 
+      let phase: VideoPhase = "main";
+      const paint = () => {
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, exportWidth, exportHeight);
+        const underlay = phase === "bumper" && bumper ? bumper : main;
+        if (!underlay.paused || underlay.currentTime > 0 || phase === "main") {
+          drawVideoCover(
+            ctx,
+            underlay,
+            exportWidth,
+            exportHeight,
+            exportWidth,
+            exportHeight,
+            phase === "bumper" ? undefined : frame
+          );
+        }
+        drawRiveArtboard(
+          ctx,
+          riveCanvas,
+          artboardWidth,
+          artboardHeight,
+          exportWidth,
+          exportHeight
+        );
+      };
+
+      const preparePlayback = async () => {
+        outroFiredRef.current = false;
+        mainClipDoneRef.current = false;
+        setVideoPhase("main");
+        phase = "main";
+        if (bumper) {
+          bumper.pause();
+          await seekVideoTo(bumper, 0);
+        }
+        secondaryBumperVideoRef.current?.pause();
+        main.pause();
+        await seekVideoTo(main, start);
+        await waitForDecodedFrame(main);
+        setPlayheadTime(start);
+        if (gen !== videoGenRef.current) {
+          throw new Error("Export cancelled.");
+        }
+        fireIntroOutro(INTRO_TRIGGER);
+        if (end - start <= OUTRO_LEAD_SECONDS) {
+          outroFiredRef.current = true;
+          fireIntroOutro(OUTRO_TRIGGER);
+        }
+        await waitFrames(4);
+        paint();
+      };
+
+      const runMainAndBumper = async (onTick: () => void) => {
+        await main.play();
+        while (gen === videoGenRef.current) {
+          maybeFireOutro(main);
+          setPlayheadTime(main.currentTime);
+          reportProgress(
+            langIndex,
+            Math.min(1, Math.max(0, (main.currentTime - start) / mediaDuration))
+          );
+          onTick();
+          if (main.ended || main.currentTime >= end - 0.04) {
+            break;
+          }
+          await sleep(16);
+        }
+        main.pause();
+        mainClipDoneRef.current = true;
+        if (gen !== videoGenRef.current) {
+          throw new Error("Export cancelled.");
+        }
+        if (!outroFiredRef.current) {
+          outroFiredRef.current = true;
+          fireIntroOutro(OUTRO_TRIGGER);
+        }
+        if (bumper) {
+          phase = "bumper";
+          setVideoPhase("bumper");
+          const bumpers = [bumper, secondaryBumperVideoRef.current].filter(
+            (video): video is HTMLVideoElement => Boolean(video)
+          );
+          await Promise.all(bumpers.map((video) => seekVideoTo(video, 0)));
+          await Promise.all(bumpers.map((video) => waitForDecodedFrame(video)));
+          await Promise.all(bumpers.map((video) => video.play()));
+          while (gen === videoGenRef.current && !bumper.ended) {
+            reportProgress(
+              langIndex,
+              Math.min(
+                1,
+                (clipDuration + Math.max(0, bumper.currentTime)) / mediaDuration
+              )
+            );
+            onTick();
+            await sleep(16);
+          }
+          for (const video of bumpers) {
+            video.pause();
+          }
+        }
+        reportProgress(langIndex, 1);
+      };
+
+      await preparePlayback();
+
+      // Prefer MediaRecorder MP4 — the browser keeps canvas + audio locked in sync.
+      const recorderMime = pickMp4RecorderMimeType();
+      if (recorderMime) {
+        const stream = out.captureStream(30);
+        let audioTrack: MediaStreamTrack | null = null;
+        try {
+          const captureStream = (
+            main as HTMLVideoElement & { captureStream?: () => MediaStream }
+          ).captureStream;
+          const mainStream =
+            typeof captureStream === "function" ? captureStream.call(main) : null;
+          audioTrack = mainStream?.getAudioTracks()[0] ?? null;
+          if (audioTrack) {
+            stream.addTrack(audioTrack);
+          }
+        } catch {
+          audioTrack = null;
+        }
+
+        const chunks: BlobPart[] = [];
+        const recorder = new MediaRecorder(stream, {
+          mimeType: recorderMime,
+          videoBitsPerSecond: 12_000_000,
+        });
+        recorder.ondataavailable = (event) => {
+          if (event.data.size > 0) {
+            chunks.push(event.data);
+          }
+        };
+        const recorded = new Promise<Blob>((resolve, reject) => {
+          recorder.onerror = () => reject(new Error("Recording failed."));
+          recorder.onstop = () => {
+            resolve(new Blob(chunks, { type: "video/mp4" }));
+          };
+        });
+
+        let drawing = true;
+        const drawLoop = () => {
+          if (!drawing || gen !== videoGenRef.current) {
+            return;
+          }
+          paint();
+          requestAnimationFrame(drawLoop);
+        };
+
+        try {
+          paint();
+          recorder.start(100);
+          requestAnimationFrame(drawLoop);
+          // Start playback immediately so canvas frames + captureStream audio share one timeline.
+          await runMainAndBumper(() => undefined);
+        } finally {
+          drawing = false;
+          if (recorder.state !== "inactive") {
+            recorder.stop();
+          }
+          stream.getTracks().forEach((track) => track.stop());
+          try {
+            audioTrack?.stop();
+          } catch {
+            /* ignore */
+          }
+          main.pause();
+          bumper?.pause();
+          secondaryBumperVideoRef.current?.pause();
+        }
+        return recorded;
+      }
+
+      // Fallback: mediabunny WebCodecs path (no pre-roll frames; A/V start together).
       const output = new Output({
         format: new Mp4OutputFormat({ fastStart: "in-memory" }),
         target: new BufferTarget(),
@@ -2990,10 +3242,12 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
             (mainStream?.getAudioTracks()[0] as MediaStreamAudioTrack | undefined) ??
             null;
           if (audioTrack) {
-            audioSource = new MediaStreamAudioTrackSource(audioTrack, {
-              codec: "aac",
-              bitrate: QUALITY_HIGH,
-            });
+            audioSource = new MediaStreamAudioTrackSource(
+              audioTrack,
+              { codec: "aac", bitrate: QUALITY_HIGH },
+              // Align audio zero to this source's first sample (starts with play()).
+              { timestampBase: "zero" }
+            );
             output.addAudioTrack(audioSource);
           }
         }
@@ -3002,72 +3256,17 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         audioTrack = null;
       }
 
-      let phase: VideoPhase = "main";
-      const paint = () => {
-        ctx.fillStyle = "#000";
-        ctx.fillRect(0, 0, exportWidth, exportHeight);
-        const underlay = phase === "bumper" && bumper ? bumper : main;
-        if (!underlay.paused || underlay.currentTime > 0 || phase === "main") {
-          // Export canvas == artboard, so video covers the full frame.
-          drawVideoCover(
-            ctx,
-            underlay,
-            exportWidth,
-            exportHeight,
-            exportWidth,
-            exportHeight,
-            phase === "bumper" ? undefined : frame
-          );
-        }
-        drawRiveArtboard(
-          ctx,
-          riveCanvas,
-          artboardWidth,
-          artboardHeight,
-          exportWidth,
-          exportHeight
-        );
-      };
-
-      outroFiredRef.current = false;
-      mainClipDoneRef.current = false;
-      setVideoPhase("main");
-      phase = "main";
-      if (bumper) {
-        bumper.pause();
-        await seekVideoTo(bumper, 0);
-      }
-      secondaryBumperVideoRef.current?.pause();
-      main.pause();
-      await seekVideoTo(main, start);
-      await waitForDecodedFrame(main);
-      setPlayheadTime(start);
-      if (gen !== videoGenRef.current) {
-        throw new Error("Export cancelled.");
-      }
-
-      // Intro at trim start only for export (preview may fire mid-clip separately).
-      fireIntroOutro(INTRO_TRIGGER);
-      if (end - start <= OUTRO_LEAD_SECONDS) {
-        outroFiredRef.current = true;
-        fireIntroOutro(OUTRO_TRIGGER);
-      }
-      await waitFrames(4);
-      paint();
-
       await output.start();
-      // Don't capture silence/noise before the clip actually rolls.
-      audioSource?.pause();
 
       let frameIndex = 0;
-      const wallStart = performance.now();
+      let wallStart = 0;
       const captureFrame = async () => {
         if (gen !== videoGenRef.current) {
           throw new Error("Export cancelled.");
         }
         paint();
-        // Wall-clock timestamps keep video duration aligned with live audio even
-        // if the encoder briefly falls behind (avoids frozen-video / running-audio).
+        // Stamp with the capture instant (before encode await) so backlog can't
+        // stretch the timeline ahead of the live audio track.
         const timestamp = Math.max(0, (performance.now() - wallStart) / 1000);
         await videoSource.add(timestamp, frameDuration);
         frameIndex += 1;
@@ -3078,15 +3277,13 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         }
       };
 
-      // Warm up the encoder on a held first frame so the opening isn't choppy.
-      for (let i = 0; i < 3; i += 1) {
-        await captureFrame();
-      }
-
-      audioSource?.resume();
-      await main.play();
-
       try {
+        wallStart = performance.now();
+        // First frame + play + audio all begin on the same timeline origin.
+        await captureFrame();
+        const playPromise = main.play();
+        await playPromise;
+
         while (gen === videoGenRef.current) {
           maybeFireOutro(main);
           setPlayheadTime(main.currentTime);
@@ -3116,6 +3313,8 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           );
           await Promise.all(bumpers.map((video) => seekVideoTo(video, 0)));
           await Promise.all(bumpers.map((video) => waitForDecodedFrame(video)));
+          // Keep encoding continuous across the bumper; audio will be silence
+          // from the paused main track, matching prior preview behavior.
           await Promise.all(bumpers.map((video) => video.play()));
           while (gen === videoGenRef.current && !bumper.ended) {
             reportProgress(
@@ -3133,8 +3332,6 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         }
         reportProgress(langIndex, 1);
       } finally {
-        // Stop audio capture at the same moment video frames stop — prevents
-        // "video freezes / audio keeps going" from encoder backlog.
         audioSource?.pause();
         try {
           audioTrack?.stop();
