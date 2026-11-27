@@ -2,7 +2,7 @@ import { stringify } from 'querystring';
 import React, { useState, Dispatch, SetStateAction, useEffect, useCallback } from 'react';
 import {Dstring, Hstring, Lstring} from "./LetterData";
 import App from "./App"
-import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, WHATSAPP_SCANNER_PAGE, SPELLING_BEE_PAGE, CALENDAR_BRICK_PAGE} from "./App"
+import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, SPELLING_BEE_PAGE, CALENDAR_BRICK_PAGE, FAMILY_TREE_PAGE} from "./App"
 import { Button } from './button';
 import { Viewport } from './hooks/useWindowSize';
 import { MobileHomeHero } from './components/MobileHomeHero';
@@ -148,25 +148,6 @@ export default function Homepage(Timer: number, setPage: pagesetter, mousePositi
             <button
               type="button"
               className="homepage-graphics-btn"
-              onClick={() => setPage(WHATSAPP_SCANNER_PAGE)}
-              aria-label="Chat scanner"
-              title="Chat scanner"
-            >
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                <path
-                  d="M11 2.75h2v11.1a3.25 3.25 0 1 1-2 0V2.75z"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinejoin="round"
-                />
-                <path d="M12 5.5v7.2" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-                <circle cx="12" cy="16.75" r="1.35" fill="currentColor" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              className="homepage-graphics-btn"
               onClick={() => setPage(CALENDAR_BRICK_PAGE)}
               aria-label="Calendar brick"
               title="Calendar brick"
@@ -180,6 +161,22 @@ export default function Homepage(Timer: number, setPage: pagesetter, mousePositi
                 <rect x="15.3" y="12" width="2.2" height="2.2" fill="currentColor" opacity="0.75" />
                 <rect x="6.5" y="16" width="2.2" height="2.2" fill="currentColor" opacity="0.4" />
                 <rect x="10.9" y="16" width="2.2" height="2.2" fill="currentColor" opacity="0.85" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="homepage-graphics-btn"
+              onClick={() => setPage(FAMILY_TREE_PAGE)}
+              aria-label="Family tree"
+              title="Family tree"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <circle cx="12" cy="5" r="2.2" fill="currentColor" />
+                <path d="M12 7.2v3.3" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
+                <path d="M7 14.5V12h10v2.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinejoin="round" />
+                <rect x="4.2" y="14.5" width="5.2" height="5.2" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                <rect x="9.4" y="14.5" width="5.2" height="5.2" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
+                <rect x="14.6" y="14.5" width="5.2" height="5.2" rx="0.8" fill="none" stroke="currentColor" strokeWidth="1.6" />
               </svg>
             </button>
             </div>

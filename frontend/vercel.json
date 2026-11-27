@@ -30,6 +30,9 @@
     },
     "api/shared-libraries/[...path].js": {
       "maxDuration": 60
+    },
+    "api/family-tree/[...path].js": {
+      "maxDuration": 60
     }
   }
 }

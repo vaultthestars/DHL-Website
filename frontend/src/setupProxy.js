@@ -85,6 +85,10 @@ module.exports = function setupDevApiProxy(app) {
   )).default;
   const spotifyCatchAll = require(path.join(__dirname, "../api/spotify/[...path].js"))
     .default;
+  const familyTreeCatchAll = require(path.join(
+    __dirname,
+    "../api/family-tree/[...path].js"
+  )).default;
 
   app.use("/api", async (req, res, next) => {
     const originalUrl = req.originalUrl || req.url;
@@ -105,6 +109,11 @@ module.exports = function setupDevApiProxy(app) {
 
       if (originalUrl.startsWith("/api/spotify")) {
         await invokeHandler(spotifyCatchAll, req, res);
+        return;
+      }
+
+      if (originalUrl.startsWith("/api/family-tree")) {
+        await invokeHandler(familyTreeCatchAll, req, res);
         return;
       }
 
