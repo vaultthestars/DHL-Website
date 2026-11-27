@@ -59,6 +59,9 @@ export type FamilyTreeData = {
 };
 
 export const PEOPLE_TAB = "People";
+/** Tree edges (parent / spouse / sibling) — never written by form sync. */
+export const STRUCTURE_TAB = "Structure";
+/** Legacy name; still read if Structure is empty. */
 export const RELATIONS_TAB = "Relations";
 export const SCHEMA_TAB = "Schema";
 export const FORM_RESPONSES_TAB = "Form Responses 1";

@@ -26,6 +26,7 @@ module.exports = __toCommonJS(family_tree_handler_exports);
 
 // server-lib/familyTree/familyTreeModel.ts
 var PEOPLE_TAB = "People";
+var STRUCTURE_TAB = "Structure";
 var RELATIONS_TAB = "Relations";
 var SCHEMA_TAB = "Schema";
 var FORM_RESPONSES_TAB = "Form Responses 1";
@@ -574,54 +575,6 @@ function parseRelations(rows) {
 function personNameKey(name) {
   return normalizeHeader(name);
 }
-function resolveNameLinks(data) {
-  const byName = /* @__PURE__ */ new Map();
-  for (const node of data.nodes) {
-    byName.set(personNameKey(node.displayName), node.id);
-    const first = String(node.fields.en_first || "").trim();
-    const last = String(node.fields.en_last || "").trim();
-    if (first || last) {
-      byName.set(personNameKey(`${first} ${last}`), node.id);
-    }
-  }
-  const relations = [...data.relations];
-  const hasParent = (childId, parentId) => relations.some(
-    (r) => r.kind === "parent" && r.fromId === parentId && r.toId === childId
-  );
-  const hasSpouse = (a, b) => relations.some(
-    (r) => r.kind === "spouse" && (r.fromId === a && r.toId === b || r.fromId === b && r.toId === a)
-  );
-  for (const node of data.nodes) {
-    for (const parentName of [node.parent1Name, node.parent2Name]) {
-      if (!parentName) {
-        continue;
-      }
-      const parentId = byName.get(personNameKey(parentName));
-      if (parentId && parentId !== node.id && !hasParent(node.id, parentId)) {
-        relations.push({
-          id: newId(),
-          kind: "parent",
-          fromId: parentId,
-          toId: node.id,
-          past: false
-        });
-      }
-    }
-    if (node.spouseName) {
-      const spouseId = byName.get(personNameKey(node.spouseName));
-      if (spouseId && spouseId !== node.id && !hasSpouse(node.id, spouseId)) {
-        relations.push({
-          id: newId(),
-          kind: "spouse",
-          fromId: node.id,
-          toId: spouseId,
-          past: false
-        });
-      }
-    }
-  }
-  return { ...data, relations };
-}
 var FORM_SKIP_HEADERS = new Set(
   [
     "timestamp",
@@ -856,7 +809,7 @@ function relationsToRows(relations) {
 async function ensureFamilyTreeWorkbook() {
   const canWrite = getSheetsAuthMode() === "service_account";
   if (canWrite) {
-    await ensureTabs([PEOPLE_TAB, RELATIONS_TAB, SCHEMA_TAB]);
+    await ensureTabs([PEOPLE_TAB, STRUCTURE_TAB, SCHEMA_TAB]);
   }
   if (!canWrite) {
     return;
@@ -873,10 +826,19 @@ async function ensureFamilyTreeWorkbook() {
     const tree = emptyTree();
     await clearAndWriteValues(`${PEOPLE_TAB}!A1`, peopleToRows(tree));
     await clearAndWriteValues(
-      `${RELATIONS_TAB}!A1`,
+      `${STRUCTURE_TAB}!A1`,
       relationsToRows(tree.relations)
     );
   }
+}
+async function readStructureRows() {
+  const structure = await getValues(`${STRUCTURE_TAB}!A1:Z`).catch(
+    () => []
+  );
+  if (structure.length > 1) {
+    return structure;
+  }
+  return getValues(`${RELATIONS_TAB}!A1:Z`).catch(() => []);
 }
 function nodesFromTabRows(rows, schema, sourceDefault) {
   const objects = rowsToObjects(rows);
@@ -894,33 +856,20 @@ function nodesFromTabRows(rows, schema, sourceDefault) {
 }
 async function readFamilyTreeFromSheets() {
   await ensureFamilyTreeWorkbook();
-  const [schemaRows, peopleRows, relationRows, formPack] = await Promise.all([
+  const [schemaRows, peopleRows, structureRows] = await Promise.all([
     getValues(`${SCHEMA_TAB}!A1:Z`).catch(() => []),
     getValues(`${PEOPLE_TAB}!A1:ZZ`).catch(() => []),
-    getValues(`${RELATIONS_TAB}!A1:Z`).catch(() => []),
-    loadFormResponseRows().catch(() => ({
-      rows: [],
-      tabTitle: null,
-      availableTabs: []
-    }))
+    readStructureRows()
   ]);
-  let schema = parseSchema(schemaRows);
-  const formHeaders = formPack.rows[0] || [];
-  if (formHeaders.length) {
-    schema = extendSchemaFromFormHeaders(schema, formHeaders);
-  }
-  let nodes = nodesFromTabRows(peopleRows, schema, "sheet");
-  if (!nodes.length && formPack.rows.length > 1) {
-    nodes = nodesFromTabRows(formPack.rows, schema, "google_form");
-  }
-  const relations = parseRelations(relationRows);
-  const tree = {
+  const schema = parseSchema(schemaRows);
+  const nodes = nodesFromTabRows(peopleRows, schema, "sheet");
+  const relations = parseRelations(structureRows);
+  return {
     schema,
     nodes: nodes.length ? nodes : emptyTree().nodes,
     relations,
     updatedAt: Date.now()
   };
-  return resolveNameLinks(tree);
 }
 async function writeFamilyTreeToSheets(data) {
   await ensureFamilyTreeWorkbook();
@@ -932,14 +881,54 @@ async function writeFamilyTreeToSheets(data) {
   await clearAndWriteValues(`${SCHEMA_TAB}!A1`, schemaToRows(payload.schema));
   await clearAndWriteValues(`${PEOPLE_TAB}!A1`, peopleToRows(payload));
   await clearAndWriteValues(
-    `${RELATIONS_TAB}!A1`,
+    `${STRUCTURE_TAB}!A1`,
     relationsToRows(payload.relations || [])
   );
   return payload;
 }
+function nodeMatchKeys(node, schema) {
+  const keys = /* @__PURE__ */ new Set();
+  const add = (value) => {
+    const key = personNameKey(value);
+    if (key && key !== "unnamed") {
+      keys.add(key);
+    }
+  };
+  add(node.displayName);
+  const nameCells = {};
+  for (const field of schema) {
+    if (field.type !== "text" && field.type !== "longtext") {
+      continue;
+    }
+    if (!/name/i.test(field.label)) {
+      continue;
+    }
+    const raw = node.fields[field.id];
+    nameCells[field.label] = raw == null ? "" : String(raw);
+  }
+  add(displayNameFromRow(nameCells, schema));
+  return Array.from(keys);
+}
+function findExistingNodeIndex(nodes, schema, formNameKey) {
+  if (!formNameKey || formNameKey === "unnamed") {
+    return -1;
+  }
+  return nodes.findIndex(
+    (n) => nodeMatchKeys(n, schema).includes(formNameKey)
+  );
+}
 async function syncFormResponsesIntoPeople(opts) {
   await ensureFamilyTreeWorkbook();
-  const tree = await readFamilyTreeFromSheets();
+  const sheetTree = await readFamilyTreeFromSheets();
+  const tree = opts?.clientTree ? {
+    ...opts.clientTree,
+    relations: opts.clientTree.relations || [],
+    schema: mergeSchemas(
+      opts.clientSchema,
+      opts.clientTree.schema,
+      sheetTree.schema
+    )
+  } : sheetTree;
   const formPack = await loadFormResponseRows();
   const formRows = formPack.rows;
   if (formRows.length <= 1) {
@@ -954,71 +943,50 @@ async function syncFormResponsesIntoPeople(opts) {
     formHeaders
   );
   const formObjects = rowsToObjects(formRows);
-  const seenTimestamps = new Set(
-    tree.nodes.map((n) => n.formTimestamp).filter((t) => Boolean(t)).map((t) => normalizeHeader(t))
-  );
-  const seenNameKeys = new Set(
-    tree.nodes.map((n) => personNameKey(n.displayName))
-  );
+  const relationsSnapshot = [...tree.relations || []];
   let imported = 0;
   let skipped = 0;
-  const nextNodes = [...tree.nodes];
+  const nextNodes = tree.nodes.map((n) => ({ ...n, fields: { ...n.fields } }));
   for (const formRow of formObjects) {
     const cells = mapFormRowToCells(formRow, schema);
-    const stamp = cells.form_timestamp?.trim();
-    const stampKey = stamp ? normalizeHeader(stamp) : "";
     const name = displayNameFromRow(cells, schema);
     const nameKey = personNameKey(name);
-    if (stampKey && seenTimestamps.has(stampKey)) {
-      skipped += 1;
-      continue;
-    }
     if (!Object.entries(cells).some(
       ([k, v]) => !FORM_SKIP_HEADERS.has(normalizeHeader(k)) && String(v || "").trim() && normalizeHeader(k) !== "source" && normalizeHeader(k) !== "display_name"
     )) {
       skipped += 1;
       continue;
     }
+    const existingIdx = findExistingNodeIndex(nextNodes, schema, nameKey);
+    if (existingIdx < 0) {
+      skipped += 1;
+      continue;
+    }
     const fromForm = personFromCells(
       {
         ...cells,
-        person_id: newId(),
+        person_id: nextNodes[existingIdx].id,
         source: "google_form"
       },
       schema
     );
-    const existingIdx = nameKey && nameKey !== "unnamed" ? nextNodes.findIndex((n) => personNameKey(n.displayName) === nameKey) : -1;
-    if (existingIdx >= 0) {
-      const prev = nextNodes[existingIdx];
-      nextNodes[existingIdx] = {
-        ...prev,
-        displayName: fromForm.displayName || prev.displayName,
-        fields: { ...prev.fields, ...fromForm.fields },
-        formTimestamp: fromForm.formTimestamp || prev.formTimestamp,
-        source: prev.source || fromForm.source,
-        parent1Name: fromForm.parent1Name || prev.parent1Name,
-        parent2Name: fromForm.parent2Name || prev.parent2Name,
-        spouseName: fromForm.spouseName || prev.spouseName
-      };
-      imported += 1;
-      if (stampKey) {
-        seenTimestamps.add(stampKey);
-      }
-      continue;
-    }
-    nextNodes.push(fromForm);
-    if (stampKey) {
-      seenTimestamps.add(stampKey);
-    }
-    seenNameKeys.add(personNameKey(fromForm.displayName));
+    const prev = nextNodes[existingIdx];
+    nextNodes[existingIdx] = {
+      ...prev,
+      // Details only — identity, layout, and relations stay as-is.
+      fields: { ...prev.fields, ...fromForm.fields },
+      formTimestamp: fromForm.formTimestamp || prev.formTimestamp
+    };
     imported += 1;
   }
-  const merged = resolveNameLinks({
+  const merged = {
     ...tree,
     schema,
     nodes: nextNodes,
+    // Preserve structure exactly — form sync must not touch edges.
+    relations: relationsSnapshot,
     updatedAt: Date.now()
-  });
+  };
   if (getSheetsAuthMode() === "service_account") {
     const saved = await writeFamilyTreeToSheets(merged);
     return {
@@ -1171,7 +1139,8 @@ async function handleFamilyTreeRoute(route, req, res) {
       }
       const body = req.body || {};
       const result = await syncFormResponsesIntoPeople({
-        clientSchema: Array.isArray(body.schema) ? body.schema : void 0
+        clientSchema: Array.isArray(body.schema) ? body.schema : void 0,
+        clientTree: body.tree
       });
       sendJson(res, 200, {
         tree: result.tree,

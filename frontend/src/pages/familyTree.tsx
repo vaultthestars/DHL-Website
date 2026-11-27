@@ -326,9 +326,7 @@ const FamilyTreePage = ({ setPage }: { setPage: pagesetter }) => {
       let next = tree;
       try {
         const synced = await syncFamilyTreeFormResponses(
-          dataRef.current?.schema?.length
-            ? dataRef.current.schema
-            : tree.schema
+          dataRef.current || tree
         );
         next = synced.tree;
         setStatus(
@@ -356,15 +354,19 @@ const FamilyTreePage = ({ setPage }: { setPage: pagesetter }) => {
   const onSyncFormResponses = async () => {
     try {
       setStatus("Syncing Google Form responses…");
-      const result = await syncFamilyTreeFormResponses(dataRef.current?.schema);
+      const result = await syncFamilyTreeFormResponses(
+        dataRef.current || undefined
+      );
       didCenterViewRef.current = false;
       setData(result.tree);
       dataRef.current = result.tree;
       const saveResult = await saveTree(result.tree);
       setStatus(
-        `Form sync: imported ${result.imported}, skipped ${result.skipped}${
-          saveResult.sheets ? " · wrote People tab" : " · kept locally"
-        }`
+        result.imported === 0 && result.skipped > 0
+          ? `Form sync: no matching people (skipped ${result.skipped}) — add/rename the person in the tree first`
+          : `Form sync: updated ${result.imported}, skipped ${result.skipped}${
+              saveResult.sheets ? " · wrote People + Structure" : " · kept locally"
+            }`
       );
     } catch (err) {
       setStatus(
@@ -393,9 +395,14 @@ const FamilyTreePage = ({ setPage }: { setPage: pagesetter }) => {
       saveTimer.current = window.setTimeout(() => {
         void saveTree(payload).then((result) => {
           if (result.sheets) {
-            setStatus("Saved to Sheets");
-          } else if (result.sheetsError && /service account|can only read/i.test(result.sheetsError)) {
+            setStatus("Saved to Sheets (People + Structure)");
+          } else if (
+            result.sheetsError &&
+            /service account|can only read/i.test(result.sheetsError)
+          ) {
             setStatus("Saved locally (Sheets write needs a service account)");
+          } else if (result.sheetsError) {
+            setStatus(`Saved locally — Sheets error: ${result.sheetsError}`);
           } else {
             setStatus("Saved locally");
           }

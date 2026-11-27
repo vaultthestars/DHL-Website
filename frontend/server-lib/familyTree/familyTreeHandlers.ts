@@ -122,9 +122,13 @@ export async function handleFamilyTreeRoute(
         });
         return;
       }
-      const body = (req.body || {}) as { schema?: FamilyTreeData["schema"] };
+      const body = (req.body || {}) as {
+        schema?: FamilyTreeData["schema"];
+        tree?: FamilyTreeData;
+      };
       const result = await syncFormResponsesIntoPeople({
         clientSchema: Array.isArray(body.schema) ? body.schema : undefined,
+        clientTree: body.tree,
       });
       sendJson(res, 200, {
         tree: result.tree,

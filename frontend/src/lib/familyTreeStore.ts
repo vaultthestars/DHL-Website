@@ -282,23 +282,69 @@ export async function loadTree(): Promise<{
   try {
     const api = await import("./familyTreeSheetsApi");
     const { tree: remoteRaw, status } = await api.fetchFamilyTreeFromSheets();
-    let remote = normalizeTree(remoteRaw);
+    const remote = normalizeTree(remoteRaw);
     let importedForms = 0;
-    // Prefer the richer of local Edit-fields schema vs sheet schema, then
-    // pull form rows into those dynamic fields.
-    const schemaForSync =
-      local.schema?.length >= remote.schema.length
-        ? local.schema
-        : remote.schema;
+    // Union local + sheet people/edges so web-added nodes aren't dropped on
+    // reload, while sheet-only people still appear. Form sync only fills fields.
+    const peopleById = new Map<string, (typeof local.nodes)[number]>();
+    for (const n of remote.nodes) {
+      peopleById.set(n.id, n);
+    }
+    for (const n of local.nodes) {
+      const prev = peopleById.get(n.id);
+      peopleById.set(
+        n.id,
+        prev
+          ? {
+              ...prev,
+              ...n,
+              fields: { ...prev.fields, ...n.fields },
+              thumbnailId: n.thumbnailId || prev.thumbnailId,
+              galleryIds: n.galleryIds?.length ? n.galleryIds : prev.galleryIds,
+            }
+          : n
+      );
+    }
+    const relationsById = new Map<string, (typeof local.relations)[number]>();
+    for (const r of remote.relations || []) {
+      relationsById.set(r.id, r);
+    }
+    for (const r of local.relations || []) {
+      relationsById.set(r.id, r);
+    }
+    const treeForSync: FamilyTreeData = {
+      ...remote,
+      nodes: Array.from(peopleById.values()),
+      relations: Array.from(relationsById.values()),
+      schema:
+        local.schema?.length >= remote.schema.length
+          ? local.schema
+          : remote.schema,
+    };
+    let afterForms = treeForSync;
     try {
-      const synced = await api.syncFamilyTreeFormResponses(schemaForSync);
-      remote = normalizeTree(synced.tree);
+      const synced = await api.syncFamilyTreeFormResponses(treeForSync);
+      afterForms = normalizeTree(synced.tree);
+      // Form sync must not invent edges — keep the unioned structure.
+      afterForms = {
+        ...afterForms,
+        relations: treeForSync.relations,
+      };
       importedForms = synced.imported;
     } catch {
-      // Form tab may be missing — sheet People/Relations still count.
+      // Form tab may be missing — sheet People/Structure still count.
     }
-    const merged = mergeMediaFromLocal(remote, local);
+    const merged = mergeMediaFromLocal(afterForms, local);
     await saveTreeLocal(merged);
+    // Push web-side people/structure back so Sheets stays the shared source.
+    if (status.canWrite) {
+      try {
+        const { pushFamilyTreeToSheets } = api;
+        await pushFamilyTreeToSheets(merged);
+      } catch {
+        // Read path still works if write fails.
+      }
+    }
     return {
       tree: merged,
       sheets: {

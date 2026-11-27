@@ -82,16 +82,25 @@ export async function pushFamilyTreeToSheets(
 }
 
 export async function syncFamilyTreeFormResponses(
-  schema?: FamilyTreeData["schema"]
+  treeOrSchema?: FamilyTreeData | FamilyTreeData["schema"]
 ): Promise<{
   tree: FamilyTreeData;
   imported: number;
   skipped: number;
 }> {
+  const payload =
+    treeOrSchema && Array.isArray(treeOrSchema)
+      ? { schema: treeOrSchema }
+      : treeOrSchema && typeof treeOrSchema === "object" && "nodes" in treeOrSchema
+        ? {
+            tree: treeOrSchema as FamilyTreeData,
+            schema: (treeOrSchema as FamilyTreeData).schema,
+          }
+        : {};
   const res = await fetch("/api/family-tree/sync-forms", {
     method: "POST",
     headers: secretHeaders(),
-    body: JSON.stringify(schema?.length ? { schema } : {}),
+    body: JSON.stringify(payload),
   });
   const body = await parseJson(res);
   if (!res.ok) {
