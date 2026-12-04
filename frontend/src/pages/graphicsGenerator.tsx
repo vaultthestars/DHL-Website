@@ -36,15 +36,19 @@ type LangMode = "english" | "spanish" | "both";
 type MediaMode = "image" | "video" | "map";
 type VideoPhase = "idle" | "main" | "bumper" | "done";
 
-const RIV_SRC = "/fd_graphic_generator.riv?v=5";
+const RIV_SRC = "/fd_graphic_generator.riv?v=6";
 const ARTBOARD = "Artboard 1";
 const STATE_MACHINE = "State Machine 1";
 const VIDEO_MODE_BOOL = "video_mode_db_bool";
 const PREVIEW_BOOL = "preview_db_bool";
 const INTRO_TRIGGER = "intro_db_trig";
 const OUTRO_TRIGGER = "outro_db_trig";
+const WHO_WAS_IT_PATH = "who_was_it_db_str";
+const WHO_WAS_IT_DEFAULT = "ICE";
 const END_BUMPER_SRC = "/endbumper.mp4";
 const OUTRO_LEAD_SECONDS = 0.5;
+
+type WhoWasItMode = "ice" | "custom";
 
 const STRING_FIELDS = [
   { path: "location_1_db_str", label: "Location" },
@@ -525,6 +529,34 @@ function applyNowDefaults(viewModelInstance: ViewModelInstance): void {
   if (am) am.value = isAm;
   if (atLeast) atLeast.value = false;
   if (weekday) weekday.value = WEEKDAY_NAMES[now.getDay()];
+  const who = viewModelInstance.string(WHO_WAS_IT_PATH);
+  if (who) {
+    who.value = WHO_WAS_IT_DEFAULT;
+  }
+}
+
+function resolveWhoWasItValue(
+  mode: WhoWasItMode,
+  language: "ENGLISH" | "SPANISH",
+  englishCustom: string,
+  spanishCustom: string
+): string {
+  if (mode !== "custom") {
+    return WHO_WAS_IT_DEFAULT;
+  }
+  const raw =
+    language === "SPANISH" ? spanishCustom.trim() : englishCustom.trim();
+  return (raw || WHO_WAS_IT_DEFAULT).toUpperCase();
+}
+
+function setWhoWasItString(
+  viewModelInstance: ViewModelInstance | null | undefined,
+  value: string
+): void {
+  const prop = viewModelInstance?.string(WHO_WAS_IT_PATH);
+  if (prop && prop.value !== value) {
+    prop.value = value;
+  }
 }
 
 function syncViewModelExceptSpanish(
@@ -2185,6 +2217,9 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const [exporting, setExporting] = useState(false);
   const [gizmoActive, setGizmoActive] = useState(false);
   const [langMode, setLangMode] = useState<LangMode>("english");
+  const [whoWasItMode, setWhoWasItMode] = useState<WhoWasItMode>("ice");
+  const [whoWasItEnglish, setWhoWasItEnglish] = useState("");
+  const [whoWasItSpanish, setWhoWasItSpanish] = useState("");
   const [mediaMode, setMediaMode] = useState<MediaMode>("image");
   const [mapFraming, setMapFraming] = useState(false);
   const [locationDraft, setLocationDraft] = useState("");
@@ -2279,6 +2314,43 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     }
   }, [langMode, masterTick]);
 
+  // Keep who_was_it_db_str in sync with ICE vs custom EN/ES copy.
+  useEffect(() => {
+    const master = masterRef.current?.viewModelInstance;
+    if (!master) {
+      return;
+    }
+    const masterLang: "ENGLISH" | "SPANISH" =
+      langMode === "spanish" ? "SPANISH" : "ENGLISH";
+    setWhoWasItString(
+      master,
+      resolveWhoWasItValue(
+        whoWasItMode,
+        masterLang,
+        whoWasItEnglish,
+        whoWasItSpanish
+      )
+    );
+    if (langMode === "both") {
+      setWhoWasItString(
+        secondaryRef.current?.viewModelInstance,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          "SPANISH",
+          whoWasItEnglish,
+          whoWasItSpanish
+        )
+      );
+    }
+  }, [
+    langMode,
+    masterTick,
+    secondaryTick,
+    whoWasItMode,
+    whoWasItEnglish,
+    whoWasItSpanish,
+  ]);
+
   // Entering Both view: fire intro on the language pane(s) that just appeared.
   useEffect(() => {
     const prev = prevLangModeRef.current;
@@ -2322,11 +2394,28 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     let raf = 0;
     const loop = () => {
       syncViewModelExceptSpanish(master, secondary);
+      // EN/ES agency copy can differ — don't let the master overwrite Spanish.
+      setWhoWasItString(
+        secondary,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          "SPANISH",
+          whoWasItEnglish,
+          whoWasItSpanish
+        )
+      );
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [langMode, masterTick, secondaryTick]);
+  }, [
+    langMode,
+    masterTick,
+    secondaryTick,
+    whoWasItMode,
+    whoWasItEnglish,
+    whoWasItSpanish,
+  ]);
 
   useEffect(() => {
     if (langMode !== "both") {
@@ -2926,13 +3015,32 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
       return;
     }
 
+    const masterVmiForWho = master?.viewModelInstance;
     spanish.value = false;
+    setWhoWasItString(
+      masterVmiForWho,
+      resolveWhoWasItValue(
+        whoWasItMode,
+        "ENGLISH",
+        whoWasItEnglish,
+        whoWasItSpanish
+      )
+    );
     await waitFrames(3);
     const enBlob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((blob) => resolve(blob), "image/png")
     );
 
     spanish.value = true;
+    setWhoWasItString(
+      masterVmiForWho,
+      resolveWhoWasItValue(
+        whoWasItMode,
+        "SPANISH",
+        whoWasItEnglish,
+        whoWasItSpanish
+      )
+    );
     await waitFrames(3);
     const esBlob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob((blob) => resolve(blob), "image/png")
@@ -2940,8 +3048,26 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
 
     if (langMode === "english") {
       spanish.value = false;
+      setWhoWasItString(
+        masterVmiForWho,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          "ENGLISH",
+          whoWasItEnglish,
+          whoWasItSpanish
+        )
+      );
     } else if (langMode === "spanish") {
       spanish.value = true;
+      setWhoWasItString(
+        masterVmiForWho,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          "SPANISH",
+          whoWasItEnglish,
+          whoWasItSpanish
+        )
+      );
     }
 
     if (enBlob && esBlob) {
@@ -3036,6 +3162,15 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
       langIndex: number
     ): Promise<Blob> => {
       spanish.value = language === "SPANISH";
+      setWhoWasItString(
+        masterVmi,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          language,
+          whoWasItEnglish,
+          whoWasItSpanish
+        )
+      );
       setPreviewBool(masterVmi, false);
       setPreviewBool(secondaryRef.current?.viewModelInstance, false);
       reportProgress(langIndex, 0);
@@ -3762,6 +3897,46 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
 
           <section className="graphics-gen__section">
             <h2>Details</h2>
+            <label className="graphics-gen__field graphics-gen__field--checkbox">
+              <input
+                type="checkbox"
+                checked={whoWasItMode === "custom"}
+                onChange={(event) =>
+                  setWhoWasItMode(event.target.checked ? "custom" : "ice")
+                }
+              />
+              <span>Custom agency text (default is ICE)</span>
+            </label>
+            {whoWasItMode === "custom" ? (
+              <>
+                <label className="graphics-gen__field">
+                  <span>Who was it (English)</span>
+                  <input
+                    type="text"
+                    className="graphics-gen__field-input--caps"
+                    autoCapitalize="characters"
+                    placeholder="ICE AND POLICE"
+                    value={whoWasItEnglish}
+                    onChange={(event) =>
+                      setWhoWasItEnglish(event.target.value.toUpperCase())
+                    }
+                  />
+                </label>
+                <label className="graphics-gen__field">
+                  <span>Who was it (Spanish)</span>
+                  <input
+                    type="text"
+                    className="graphics-gen__field-input--caps"
+                    autoCapitalize="characters"
+                    placeholder="ICE Y LA POLICÍA"
+                    value={whoWasItSpanish}
+                    onChange={(event) =>
+                      setWhoWasItSpanish(event.target.value.toUpperCase())
+                    }
+                  />
+                </label>
+              </>
+            ) : null}
             <BoundDetainedField viewModelInstance={controlVmi} />
           </section>
 
