@@ -32,11 +32,13 @@ import {
 import "./subpages.css";
 
 type Point = { x: number; y: number };
-type LangMode = "english" | "spanish" | "both";
+type GraphicLanguage = "ENGLISH" | "SPANISH" | "PORTUGUESE";
+type LangMode = "english" | "spanish" | "portuguese" | "all";
 type MediaMode = "image" | "video" | "map";
 type VideoPhase = "idle" | "main" | "bumper" | "done";
+type HourMode = "12h" | "24h";
 
-const RIV_SRC = "/fd_graphic_generator.riv?v=6";
+const RIV_SRC = "/fd_graphic_generator.riv?v=8";
 const ARTBOARD = "Artboard 1";
 const STATE_MACHINE = "State Machine 1";
 const VIDEO_MODE_BOOL = "video_mode_db_bool";
@@ -45,10 +47,52 @@ const INTRO_TRIGGER = "intro_db_trig";
 const OUTRO_TRIGGER = "outro_db_trig";
 const WHO_WAS_IT_PATH = "who_was_it_db_str";
 const WHO_WAS_IT_DEFAULT = "ICE";
+const LANGUAGE_PATH = "language_db_enum";
 const END_BUMPER_SRC = "/endbumper.mp4";
 const OUTRO_LEAD_SECONDS = 0.5;
+const EXPORT_LANGUAGES: GraphicLanguage[] = [
+  "ENGLISH",
+  "SPANISH",
+  "PORTUGUESE",
+];
 
 type WhoWasItMode = "ice" | "custom";
+
+function langModeToLanguage(mode: LangMode): GraphicLanguage {
+  if (mode === "spanish") {
+    return "SPANISH";
+  }
+  if (mode === "portuguese") {
+    return "PORTUGUESE";
+  }
+  return "ENGLISH";
+}
+
+function hourModeForLanguage(language: GraphicLanguage): HourMode {
+  return language === "PORTUGUESE" ? "24h" : "12h";
+}
+
+function hour12To24(hour12: number, isAm: boolean): number {
+  const h = clampInt(Math.round(hour12), 1, 12);
+  if (h === 12) {
+    return isAm ? 0 : 12;
+  }
+  return isAm ? h : h + 12;
+}
+
+function hour24To12(hour24: number): { hour12: number; isAm: boolean } {
+  const h = ((Math.round(hour24) % 24) + 24) % 24;
+  if (h === 0) {
+    return { hour12: 12, isAm: true };
+  }
+  if (h === 12) {
+    return { hour12: 12, isAm: false };
+  }
+  if (h < 12) {
+    return { hour12: h, isAm: true };
+  }
+  return { hour12: h - 12, isAm: false };
+}
 
 const STRING_FIELDS = [
   { path: "location_1_db_str", label: "Location" },
@@ -227,7 +271,7 @@ function sanitizeFilenamePart(value: string): string {
 
 function buildExportFilename(
   viewModelInstance: ViewModelInstance | null | undefined,
-  language: "ENGLISH" | "SPANISH",
+  language: GraphicLanguage,
   extension = "png"
 ): string {
   const year = viewModelInstance?.number("year_db_num")?.value;
@@ -533,19 +577,28 @@ function applyNowDefaults(viewModelInstance: ViewModelInstance): void {
   if (who) {
     who.value = WHO_WAS_IT_DEFAULT;
   }
+  const language = viewModelInstance.enum(LANGUAGE_PATH);
+  if (language) {
+    language.value = "ENGLISH";
+  }
 }
 
 function resolveWhoWasItValue(
   mode: WhoWasItMode,
-  language: "ENGLISH" | "SPANISH",
+  language: GraphicLanguage,
   englishCustom: string,
-  spanishCustom: string
+  spanishCustom: string,
+  portugueseCustom: string
 ): string {
   if (mode !== "custom") {
     return WHO_WAS_IT_DEFAULT;
   }
   const raw =
-    language === "SPANISH" ? spanishCustom.trim() : englishCustom.trim();
+    language === "SPANISH"
+      ? spanishCustom.trim()
+      : language === "PORTUGUESE"
+        ? portugueseCustom.trim()
+        : englishCustom.trim();
   return (raw || WHO_WAS_IT_DEFAULT).toUpperCase();
 }
 
@@ -559,11 +612,75 @@ function setWhoWasItString(
   }
 }
 
-function syncViewModelExceptSpanish(
-  source: ViewModelInstance,
-  target: ViewModelInstance
+function setLanguageEnum(
+  viewModelInstance: ViewModelInstance | null | undefined,
+  language: GraphicLanguage
 ): void {
+  const prop = viewModelInstance?.enum(LANGUAGE_PATH);
+  if (prop && prop.value !== language) {
+    prop.value = language;
+  }
+}
+
+function readCanonicalClock12(
+  viewModelInstance: ViewModelInstance,
+  currentLanguage: GraphicLanguage
+): { hour12: number; isAm: boolean; minute: number } {
+  const hour = viewModelInstance.number("hour_db_num")?.value ?? 12;
+  const minute = viewModelInstance.number("minute_db_num")?.value ?? 0;
+  const isAm = viewModelInstance.boolean("am_db_bool")?.value ?? true;
+  if (currentLanguage === "PORTUGUESE") {
+    const converted = hour24To12(hour);
+    return { ...converted, minute: Math.round(minute) };
+  }
+  return {
+    hour12: clampInt(Math.round(hour), 1, 12),
+    isAm: Boolean(isAm),
+    minute: Math.round(minute),
+  };
+}
+
+function applyClockForLanguage(
+  viewModelInstance: ViewModelInstance | null | undefined,
+  language: GraphicLanguage,
+  clock: { hour12: number; isAm: boolean; minute: number }
+): void {
+  if (!viewModelInstance) {
+    return;
+  }
+  const hourProp = viewModelInstance.number("hour_db_num");
+  const minuteProp = viewModelInstance.number("minute_db_num");
+  const amProp = viewModelInstance.boolean("am_db_bool");
+  const nextHour =
+    language === "PORTUGUESE"
+      ? hour12To24(clock.hour12, clock.isAm)
+      : clampInt(clock.hour12, 1, 12);
+  if (hourProp && hourProp.value !== nextHour) {
+    hourProp.value = nextHour;
+  }
+  if (minuteProp && minuteProp.value !== clock.minute) {
+    minuteProp.value = clock.minute;
+  }
+  if (amProp && amProp.value !== clock.isAm) {
+    amProp.value = clock.isAm;
+  }
+}
+
+/** Copy shared fields; language / who-was-it / PT 24h clock are applied per target. */
+function syncViewModelToLanguage(
+  source: ViewModelInstance,
+  target: ViewModelInstance,
+  targetLanguage: GraphicLanguage,
+  whoWasItMode: WhoWasItMode,
+  whoWasItEnglish: string,
+  whoWasItSpanish: string,
+  whoWasItPortuguese: string
+): void {
+  const clock = readCanonicalClock12(source, "ENGLISH");
   for (const path of SYNC_NUMBER_PATHS) {
+    if (path === "hour_db_num") {
+      continue;
+    }
     const from = source.number(path);
     const to = target.number(path);
     if (from && to && to.value !== from.value) {
@@ -589,10 +706,18 @@ function syncViewModelExceptSpanish(
   if (fromWeekday && toWeekday && toWeekday.value !== fromWeekday.value) {
     toWeekday.value = fromWeekday.value;
   }
-  const spanish = target.boolean("spanish_db_bool");
-  if (spanish && spanish.value !== true) {
-    spanish.value = true;
-  }
+  setLanguageEnum(target, targetLanguage);
+  setWhoWasItString(
+    target,
+    resolveWhoWasItValue(
+      whoWasItMode,
+      targetLanguage,
+      whoWasItEnglish,
+      whoWasItSpanish,
+      whoWasItPortuguese
+    )
+  );
+  applyClockForLanguage(target, targetLanguage, clock);
 }
 
 const BoundStringField = ({
@@ -851,8 +976,10 @@ const BoundDateField = ({
 
 const BoundTimeField = ({
   viewModelInstance,
+  hourMode = "12h",
 }: {
   viewModelInstance: ViewModelInstance | null;
+  hourMode?: HourMode;
 }) => {
   const { value: hour, setValue: setHour } = useViewModelInstanceNumber(
     "hour_db_num",
@@ -880,8 +1007,12 @@ const BoundTimeField = ({
     if (hourFocusedRef.current || hour === null) {
       return;
     }
-    setDraftHour(pad2(clampInt(Math.round(hour), 1, 12)));
-  }, [hour]);
+    if (hourMode === "24h") {
+      setDraftHour(pad2(clampInt(Math.round(hour), 0, 23)));
+    } else {
+      setDraftHour(pad2(clampInt(Math.round(hour), 1, 12)));
+    }
+  }, [hour, hourMode]);
 
   useEffect(() => {
     if (minuteFocusedRef.current || minute === null) {
@@ -893,12 +1024,18 @@ const BoundTimeField = ({
   const commitHour = (raw: string) => {
     const digits = raw.replace(/\D/g, "").slice(0, 2);
     if (!digits) {
-      setDraftHour(pad2(hour ?? 12));
+      setDraftHour(pad2(hourMode === "24h" ? (hour ?? 0) : (hour ?? 12)));
       return;
     }
     let n = Number(digits);
     if (!Number.isFinite(n)) {
-      setDraftHour(pad2(hour ?? 12));
+      setDraftHour(pad2(hourMode === "24h" ? (hour ?? 0) : (hour ?? 12)));
+      return;
+    }
+    if (hourMode === "24h") {
+      const next = clampInt(n, 0, 23);
+      setHour(next);
+      setDraftHour(pad2(next));
       return;
     }
     // 0 / 00 → 12 (12-hour clock); 13+ clamped
@@ -935,11 +1072,14 @@ const BoundTimeField = ({
     el.select();
   };
 
-  const disabled = hour === null || minute === null || isAm === null;
+  const disabled =
+    hour === null ||
+    minute === null ||
+    (hourMode === "12h" && isAm === null);
 
   return (
     <div className="graphics-gen__field">
-      <span>Time</span>
+      <span>Time{hourMode === "24h" ? " (24h)" : ""}</span>
       <div className={`graphics-gen__time-row${disabled ? " is-disabled" : ""}`}>
         {/* Always-visible inputs (not nested in <button>) so iOS "Done" commits reliably. */}
         <div className="graphics-gen__time" role="group" aria-label="Time">
@@ -954,7 +1094,7 @@ const BoundTimeField = ({
             enterKeyHint="next"
             maxLength={2}
             disabled={disabled}
-            aria-label="Hour"
+            aria-label={hourMode === "24h" ? "Hour (0–23)" : "Hour"}
             onFocus={(event) => {
               hourFocusedRef.current = true;
               event.currentTarget.select();
@@ -1044,16 +1184,18 @@ const BoundTimeField = ({
             }}
           />
         </div>
-        <select
-          className="graphics-gen__time-ampm"
-          value={isAm ? "AM" : "PM"}
-          onChange={(event) => setIsAm(event.target.value === "AM")}
-          disabled={disabled}
-          aria-label="AM or PM"
-        >
-          <option value="AM">AM</option>
-          <option value="PM">PM</option>
-        </select>
+        {hourMode === "12h" ? (
+          <select
+            className="graphics-gen__time-ampm"
+            value={isAm ? "AM" : "PM"}
+            onChange={(event) => setIsAm(event.target.value === "AM")}
+            disabled={disabled}
+            aria-label="AM or PM"
+          >
+            <option value="AM">AM</option>
+            <option value="PM">PM</option>
+          </select>
+        ) : null}
       </div>
     </div>
   );
@@ -2072,7 +2214,7 @@ const PaneVideoUnderlay = ({
 };
 
 const RivePane = ({
-  spanish,
+  language,
   gizmoEnabled,
   gizmoActive,
   setGizmoActive,
@@ -2090,7 +2232,7 @@ const RivePane = ({
   onMainEnded,
   onBumperEnded,
 }: {
-  spanish: boolean;
+  language: GraphicLanguage;
   gizmoEnabled: boolean;
   gizmoActive: boolean;
   setGizmoActive: (active: boolean) => void;
@@ -2141,11 +2283,8 @@ const RivePane = ({
     if (!viewModelInstance) {
       return;
     }
-    const spanishProp = viewModelInstance.boolean("spanish_db_bool");
-    if (spanishProp) {
-      spanishProp.value = spanish;
-    }
-  }, [spanish, viewModelInstance]);
+    setLanguageEnum(viewModelInstance, language);
+  }, [language, viewModelInstance]);
 
   useEffect(() => {
     if (!rive || !viewModelInstance || !hostRef.current) {
@@ -2199,6 +2338,8 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const bumperVideoRef = useRef<HTMLVideoElement | null>(null);
   const secondaryMainVideoRef = useRef<HTMLVideoElement | null>(null);
   const secondaryBumperVideoRef = useRef<HTMLVideoElement | null>(null);
+  const portugueseMainVideoRef = useRef<HTMLVideoElement | null>(null);
+  const portugueseBumperVideoRef = useRef<HTMLVideoElement | null>(null);
   const [imageName, setImageName] = useState<string | null>(null);
   const [videoName, setVideoName] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
@@ -2220,6 +2361,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const [whoWasItMode, setWhoWasItMode] = useState<WhoWasItMode>("ice");
   const [whoWasItEnglish, setWhoWasItEnglish] = useState("");
   const [whoWasItSpanish, setWhoWasItSpanish] = useState("");
+  const [whoWasItPortuguese, setWhoWasItPortuguese] = useState("");
   const [mediaMode, setMediaMode] = useState<MediaMode>("image");
   const [mapFraming, setMapFraming] = useState(false);
   const [locationDraft, setLocationDraft] = useState("");
@@ -2249,10 +2391,16 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     viewModelInstance: ViewModelInstance;
     host: HTMLDivElement;
   } | null>(null);
+  const portuguesePaneRef = useRef<{
+    rive: Rive;
+    viewModelInstance: ViewModelInstance;
+    host: HTMLDivElement;
+  } | null>(null);
   const lastImageBytesRef = useRef<Uint8Array | null>(null);
   const didInitDefaultsRef = useRef(false);
   const [masterTick, setMasterTick] = useState(0);
   const [secondaryTick, setSecondaryTick] = useState(0);
+  const [portugueseTick, setPortugueseTick] = useState(0);
 
   const mapsConfigured = Boolean(getGoogleMapsApiKey());
   const framingActive = mediaMode === "map" && mapFraming;
@@ -2287,58 +2435,74 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const onSecondaryReady = useCallback(
     (payload: { rive: Rive; viewModelInstance: ViewModelInstance; host: HTMLDivElement }) => {
       secondaryRef.current = payload;
-      const spanish = payload.viewModelInstance.boolean("spanish_db_bool");
-      if (spanish) {
-        spanish.value = true;
-      }
+      setLanguageEnum(payload.viewModelInstance, "SPANISH");
       setSecondaryTick((value) => value + 1);
     },
     []
   );
 
+  const onPortugueseReady = useCallback(
+    (payload: { rive: Rive; viewModelInstance: ViewModelInstance; host: HTMLDivElement }) => {
+      portuguesePaneRef.current = payload;
+      setLanguageEnum(payload.viewModelInstance, "PORTUGUESE");
+      setPortugueseTick((value) => value + 1);
+    },
+    []
+  );
+
+  // Master pane language + 12h↔24h clock when switching preview modes.
   useEffect(() => {
     const master = masterRef.current?.viewModelInstance;
     if (!master) {
       return;
     }
-    const spanish = master.boolean("spanish_db_bool");
-    if (!spanish) {
-      return;
-    }
-    if (langMode === "english") {
-      spanish.value = false;
-    } else if (langMode === "spanish") {
-      spanish.value = true;
-    } else {
-      spanish.value = false;
-    }
+    const prevMode = prevLangModeRef.current;
+    const prevLanguage =
+      prevMode === "all" ? "ENGLISH" : langModeToLanguage(prevMode);
+    const nextLanguage =
+      langMode === "all" ? "ENGLISH" : langModeToLanguage(langMode);
+    const clock = readCanonicalClock12(master, prevLanguage);
+    setLanguageEnum(master, nextLanguage);
+    applyClockForLanguage(master, nextLanguage, clock);
   }, [langMode, masterTick]);
 
-  // Keep who_was_it_db_str in sync with ICE vs custom EN/ES copy.
+  // Keep who_was_it_db_str in sync with ICE vs custom EN/ES/PT copy.
   useEffect(() => {
     const master = masterRef.current?.viewModelInstance;
     if (!master) {
       return;
     }
-    const masterLang: "ENGLISH" | "SPANISH" =
-      langMode === "spanish" ? "SPANISH" : "ENGLISH";
+    const masterLang =
+      langMode === "all" ? "ENGLISH" : langModeToLanguage(langMode);
     setWhoWasItString(
       master,
       resolveWhoWasItValue(
         whoWasItMode,
         masterLang,
         whoWasItEnglish,
-        whoWasItSpanish
+        whoWasItSpanish,
+        whoWasItPortuguese
       )
     );
-    if (langMode === "both") {
+    if (langMode === "all") {
       setWhoWasItString(
         secondaryRef.current?.viewModelInstance,
         resolveWhoWasItValue(
           whoWasItMode,
           "SPANISH",
           whoWasItEnglish,
-          whoWasItSpanish
+          whoWasItSpanish,
+          whoWasItPortuguese
+        )
+      );
+      setWhoWasItString(
+        portuguesePaneRef.current?.viewModelInstance,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          "PORTUGUESE",
+          whoWasItEnglish,
+          whoWasItSpanish,
+          whoWasItPortuguese
         )
       );
     }
@@ -2346,63 +2510,77 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     langMode,
     masterTick,
     secondaryTick,
+    portugueseTick,
     whoWasItMode,
     whoWasItEnglish,
     whoWasItSpanish,
+    whoWasItPortuguese,
   ]);
 
-  // Entering Both view: fire intro on the language pane(s) that just appeared.
+  // Entering All view: fire intro on the language panes that just appeared.
   useEffect(() => {
     const prev = prevLangModeRef.current;
-    if (langMode !== "both") {
+    if (langMode !== "all") {
       prevLangModeRef.current = langMode;
       return;
     }
-    if (prev === "both") {
+    if (prev === "all") {
       return;
     }
     const secondary = secondaryRef.current?.viewModelInstance;
-    if (!secondary) {
-      // Secondary pane still mounting — retry when secondaryTick updates.
+    const portuguese = portuguesePaneRef.current?.viewModelInstance;
+    if (!secondary || !portuguese) {
+      // Extra panes still mounting — retry when ticks update.
       return;
     }
     const previewOn = !(videoBusy || exporting);
     setPreviewBool(secondary, previewOn);
+    setPreviewBool(portuguese, previewOn);
     fireRiveTrigger(secondary, INTRO_TRIGGER);
-    if (prev === "spanish") {
-      // Master just flipped from Spanish-only to English in Both view.
+    fireRiveTrigger(portuguese, INTRO_TRIGGER);
+    if (prev === "spanish" || prev === "portuguese") {
+      // Master just flipped back to English in All view.
       const masterVmi = masterRef.current?.viewModelInstance;
       if (masterVmi) {
         setPreviewBool(masterVmi, previewOn);
         fireRiveTrigger(masterVmi, INTRO_TRIGGER);
       }
     }
-    prevLangModeRef.current = "both";
-  }, [exporting, langMode, secondaryTick, videoBusy]);
+    prevLangModeRef.current = "all";
+  }, [exporting, langMode, secondaryTick, portugueseTick, videoBusy]);
 
   useEffect(() => {
-    if (langMode !== "both") {
+    if (langMode !== "all") {
       secondaryRef.current = null;
+      portuguesePaneRef.current = null;
       return;
     }
     const master = masterRef.current?.viewModelInstance;
     const secondary = secondaryRef.current?.viewModelInstance;
-    if (!master || !secondary) {
+    const portuguese = portuguesePaneRef.current?.viewModelInstance;
+    if (!master || !secondary || !portuguese) {
       return;
     }
 
     let raf = 0;
     const loop = () => {
-      syncViewModelExceptSpanish(master, secondary);
-      // EN/ES agency copy can differ — don't let the master overwrite Spanish.
-      setWhoWasItString(
+      syncViewModelToLanguage(
+        master,
         secondary,
-        resolveWhoWasItValue(
-          whoWasItMode,
-          "SPANISH",
-          whoWasItEnglish,
-          whoWasItSpanish
-        )
+        "SPANISH",
+        whoWasItMode,
+        whoWasItEnglish,
+        whoWasItSpanish,
+        whoWasItPortuguese
+      );
+      syncViewModelToLanguage(
+        master,
+        portuguese,
+        "PORTUGUESE",
+        whoWasItMode,
+        whoWasItEnglish,
+        whoWasItSpanish,
+        whoWasItPortuguese
       );
       raf = requestAnimationFrame(loop);
     };
@@ -2412,18 +2590,21 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     langMode,
     masterTick,
     secondaryTick,
+    portugueseTick,
     whoWasItMode,
     whoWasItEnglish,
     whoWasItSpanish,
+    whoWasItPortuguese,
   ]);
 
   useEffect(() => {
-    if (langMode !== "both") {
+    if (langMode !== "all") {
       return;
     }
     const secondary = secondaryRef.current?.viewModelInstance;
+    const portuguese = portuguesePaneRef.current?.viewModelInstance;
     const bytes = lastImageBytesRef.current;
-    if (!secondary || !bytes) {
+    if ((!secondary && !portuguese) || !bytes) {
       return;
     }
     let cancelled = false;
@@ -2433,13 +2614,18 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         decoded.unref();
         return;
       }
-      secondary.image(IMAGE_PATH)!.value = decoded;
+      if (secondary) {
+        secondary.image(IMAGE_PATH)!.value = decoded;
+      }
+      if (portuguese) {
+        portuguese.image(IMAGE_PATH)!.value = decoded;
+      }
       decoded.unref();
     })();
     return () => {
       cancelled = true;
     };
-  }, [langMode, secondaryTick]);
+  }, [langMode, secondaryTick, portugueseTick]);
 
   const applyImageBytes = useCallback(async (bytes: Uint8Array, fileName: string) => {
     lastImageBytesRef.current = bytes;
@@ -2451,6 +2637,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     const secondaryImage = secondaryRef.current?.viewModelInstance.image(IMAGE_PATH);
     if (secondaryImage) {
       secondaryImage.value = decoded;
+    }
+    const portugueseImage =
+      portuguesePaneRef.current?.viewModelInstance.image(IMAGE_PATH);
+    if (portugueseImage) {
+      portugueseImage.value = decoded;
     }
     decoded.unref();
     setImageName(fileName);
@@ -2466,46 +2657,58 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     if (secondaryImage) {
       secondaryImage.value = null;
     }
+    const portugueseImage =
+      portuguesePaneRef.current?.viewModelInstance.image(IMAGE_PATH);
+    if (portugueseImage) {
+      portugueseImage.value = null;
+    }
     setImageName(null);
   }, []);
 
   const setPreviewMode = useCallback((enabled: boolean) => {
     setPreviewBool(masterRef.current?.viewModelInstance, enabled);
     setPreviewBool(secondaryRef.current?.viewModelInstance, enabled);
+    setPreviewBool(portuguesePaneRef.current?.viewModelInstance, enabled);
   }, []);
 
   const forEachMainVideo = useCallback((fn: (video: HTMLVideoElement) => void) => {
-    const main = mainVideoRef.current;
-    const secondary = secondaryMainVideoRef.current;
-    if (main) {
-      fn(main);
-    }
-    if (secondary) {
-      fn(secondary);
+    for (const video of [
+      mainVideoRef.current,
+      secondaryMainVideoRef.current,
+      portugueseMainVideoRef.current,
+    ]) {
+      if (video) {
+        fn(video);
+      }
     }
   }, []);
 
   const forEachBumperVideo = useCallback((fn: (video: HTMLVideoElement) => void) => {
-    const bumper = bumperVideoRef.current;
-    const secondary = secondaryBumperVideoRef.current;
-    if (bumper) {
-      fn(bumper);
-    }
-    if (secondary) {
-      fn(secondary);
+    for (const video of [
+      bumperVideoRef.current,
+      secondaryBumperVideoRef.current,
+      portugueseBumperVideoRef.current,
+    ]) {
+      if (video) {
+        fn(video);
+      }
     }
   }, []);
 
   const syncSecondaryToMain = useCallback((time: number) => {
-    const secondary = secondaryMainVideoRef.current;
-    if (!secondary) {
-      return;
-    }
-    if (Math.abs(secondary.currentTime - time) > 0.08) {
-      try {
-        secondary.currentTime = time;
-      } catch {
-        /* ignore */
+    for (const secondary of [
+      secondaryMainVideoRef.current,
+      portugueseMainVideoRef.current,
+    ]) {
+      if (!secondary) {
+        continue;
+      }
+      if (Math.abs(secondary.currentTime - time) > 0.08) {
+        try {
+          secondary.currentTime = time;
+        } catch {
+          /* ignore */
+        }
       }
     }
   }, []);
@@ -2554,21 +2757,25 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const fireIntroOutro = useCallback((path: typeof INTRO_TRIGGER | typeof OUTRO_TRIGGER) => {
     fireRiveTrigger(masterRef.current?.viewModelInstance, path);
     fireRiveTrigger(secondaryRef.current?.viewModelInstance, path);
+    fireRiveTrigger(portuguesePaneRef.current?.viewModelInstance, path);
   }, []);
 
   useEffect(() => {
     const enabled = mediaMode === "video";
     setVideoModeBool(masterRef.current?.viewModelInstance, enabled);
     setVideoModeBool(secondaryRef.current?.viewModelInstance, enabled);
+    setVideoModeBool(portuguesePaneRef.current?.viewModelInstance, enabled);
     // Editing/idle → preview on; playback sets this false explicitly.
     if (enabled && !videoBusy) {
       setPreviewBool(masterRef.current?.viewModelInstance, true);
       setPreviewBool(secondaryRef.current?.viewModelInstance, true);
+      setPreviewBool(portuguesePaneRef.current?.viewModelInstance, true);
     } else if (!enabled) {
       setPreviewBool(masterRef.current?.viewModelInstance, false);
       setPreviewBool(secondaryRef.current?.viewModelInstance, false);
+      setPreviewBool(portuguesePaneRef.current?.viewModelInstance, false);
     }
-  }, [mediaMode, masterTick, secondaryTick, videoBusy]);
+  }, [mediaMode, masterTick, secondaryTick, portugueseTick, videoBusy]);
 
   useEffect(() => {
     return () => {
@@ -2711,9 +2918,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     }
     setVideoPhase("bumper");
     try {
-      const bumpers = [bumper, secondaryBumperVideoRef.current].filter(
-        (video): video is HTMLVideoElement => Boolean(video)
-      );
+      const bumpers = [
+        bumper,
+        secondaryBumperVideoRef.current,
+        portugueseBumperVideoRef.current,
+      ].filter((video): video is HTMLVideoElement => Boolean(video));
       await Promise.all(bumpers.map((video) => seekVideoTo(video, 0)));
       await Promise.all(bumpers.map((video) => video.play()));
       if (gen !== videoGenRef.current) {
@@ -2783,9 +2992,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
       }
     });
     try {
-      const mains = [main, secondaryMainVideoRef.current].filter(
-        (video): video is HTMLVideoElement => Boolean(video)
-      );
+      const mains = [
+        main,
+        secondaryMainVideoRef.current,
+        portugueseMainVideoRef.current,
+      ].filter((video): video is HTMLVideoElement => Boolean(video));
       for (const video of mains) {
         video.pause();
       }
@@ -2979,113 +3190,118 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
 
   const handleExportPng = async () => {
     const masterVmi = masterRef.current?.viewModelInstance;
-    const enName = buildExportFilename(masterVmi, "ENGLISH");
-    const esName = buildExportFilename(masterVmi, "SPANISH");
+    if (!masterVmi) {
+      setExportError("Graphic is still loading — try again in a moment.");
+      return;
+    }
 
-    if (langMode === "both") {
+    const captureCanvas = async (
+      canvas: HTMLCanvasElement,
+      language: GraphicLanguage
+    ): Promise<{ blob: Blob | null; filename: string; canvas: HTMLCanvasElement }> => {
+      const filename = buildExportFilename(masterVmi, language);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/png")
+      );
+      return { blob, filename, canvas };
+    };
+
+    if (langMode === "all") {
       const enCanvas = masterRef.current?.host.querySelector("canvas");
       const esCanvas = secondaryRef.current?.host.querySelector("canvas");
-      if (!(enCanvas instanceof HTMLCanvasElement) || !(esCanvas instanceof HTMLCanvasElement)) {
+      const ptCanvas = portuguesePaneRef.current?.host.querySelector("canvas");
+      if (
+        !(enCanvas instanceof HTMLCanvasElement) ||
+        !(esCanvas instanceof HTMLCanvasElement) ||
+        !(ptCanvas instanceof HTMLCanvasElement)
+      ) {
         setExportError("Graphics are still loading — try again in a moment.");
         return;
       }
-      const enBlob = await new Promise<Blob | null>((resolve) =>
-        enCanvas.toBlob((blob) => resolve(blob), "image/png")
-      );
-      const esBlob = await new Promise<Blob | null>((resolve) =>
-        esCanvas.toBlob((blob) => resolve(blob), "image/png")
-      );
-      if (!enBlob || !esBlob) {
-        await saveCanvasPng(enCanvas, enName);
-        await saveCanvasPng(esCanvas, esName);
+      const captures = await Promise.all([
+        captureCanvas(enCanvas, "ENGLISH"),
+        captureCanvas(esCanvas, "SPANISH"),
+        captureCanvas(ptCanvas, "PORTUGUESE"),
+      ]);
+      if (captures.every((item) => item.blob)) {
+        await saveFiles(
+          captures.map((item) => ({
+            blob: item.blob as Blob,
+            filename: item.filename,
+          }))
+        );
         return;
       }
-      await saveFiles([
-        { blob: enBlob, filename: enName },
-        { blob: esBlob, filename: esName },
-      ]);
+      for (const item of captures) {
+        if (item.blob) {
+          await saveBlob(item.blob, item.filename);
+        } else {
+          await saveCanvasPng(item.canvas, item.filename);
+        }
+      }
       return;
     }
 
     const master = masterRef.current;
     const canvas = master?.host.querySelector("canvas");
-    const spanish = master?.viewModelInstance.boolean("spanish_db_bool");
-    if (!(canvas instanceof HTMLCanvasElement) || !spanish) {
+    if (!(canvas instanceof HTMLCanvasElement)) {
       setExportError("Graphic is still loading — try again in a moment.");
       return;
     }
 
-    const masterVmiForWho = master?.viewModelInstance;
-    spanish.value = false;
-    setWhoWasItString(
-      masterVmiForWho,
-      resolveWhoWasItValue(
-        whoWasItMode,
-        "ENGLISH",
-        whoWasItEnglish,
-        whoWasItSpanish
-      )
-    );
-    await waitFrames(3);
-    const enBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((blob) => resolve(blob), "image/png")
-    );
+    const restoreLanguage = langModeToLanguage(langMode);
+    const clock = readCanonicalClock12(masterVmi, restoreLanguage);
+    const captures: Array<{
+      blob: Blob | null;
+      filename: string;
+      canvas: HTMLCanvasElement;
+    }> = [];
 
-    spanish.value = true;
-    setWhoWasItString(
-      masterVmiForWho,
-      resolveWhoWasItValue(
-        whoWasItMode,
-        "SPANISH",
-        whoWasItEnglish,
-        whoWasItSpanish
-      )
-    );
-    await waitFrames(3);
-    const esBlob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob((blob) => resolve(blob), "image/png")
-    );
-
-    if (langMode === "english") {
-      spanish.value = false;
+    for (const language of EXPORT_LANGUAGES) {
+      setLanguageEnum(masterVmi, language);
+      applyClockForLanguage(masterVmi, language, clock);
       setWhoWasItString(
-        masterVmiForWho,
+        masterVmi,
         resolveWhoWasItValue(
           whoWasItMode,
-          "ENGLISH",
+          language,
           whoWasItEnglish,
-          whoWasItSpanish
+          whoWasItSpanish,
+          whoWasItPortuguese
         )
       );
-    } else if (langMode === "spanish") {
-      spanish.value = true;
-      setWhoWasItString(
-        masterVmiForWho,
-        resolveWhoWasItValue(
-          whoWasItMode,
-          "SPANISH",
-          whoWasItEnglish,
-          whoWasItSpanish
-        )
-      );
+      await waitFrames(3);
+      captures.push(await captureCanvas(canvas, language));
     }
 
-    if (enBlob && esBlob) {
-      await saveFiles([
-        { blob: enBlob, filename: enName },
-        { blob: esBlob, filename: esName },
-      ]);
+    setLanguageEnum(masterVmi, restoreLanguage);
+    applyClockForLanguage(masterVmi, restoreLanguage, clock);
+    setWhoWasItString(
+      masterVmi,
+      resolveWhoWasItValue(
+        whoWasItMode,
+        restoreLanguage,
+        whoWasItEnglish,
+        whoWasItSpanish,
+        whoWasItPortuguese
+      )
+    );
+
+    if (captures.every((item) => item.blob)) {
+      await saveFiles(
+        captures.map((item) => ({
+          blob: item.blob as Blob,
+          filename: item.filename,
+        }))
+      );
       return;
     }
-    if (enBlob) {
-      await saveBlob(enBlob, enName);
-    } else {
-      await saveCanvasPng(canvas, enName);
-    }
-    if (esBlob) {
-      await saveBlob(esBlob, esName);
-    } else {
-      await saveCanvasPng(canvas, esName);
+    for (const item of captures) {
+      if (item.blob) {
+        await saveBlob(item.blob, item.filename);
+      } else {
+        await saveCanvasPng(item.canvas, item.filename);
+      }
     }
   };
 
@@ -3095,14 +3311,13 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     const main = mainVideoRef.current;
     const bumper = bumperVideoRef.current;
     const masterVmi = master?.viewModelInstance;
-    const spanish = masterVmi?.boolean("spanish_db_bool");
     if (
       !master ||
       !masterVmi ||
       !(riveCanvas instanceof HTMLCanvasElement) ||
       !main ||
       !videoUrl ||
-      !spanish
+      !masterVmi.enum(LANGUAGE_PATH)
     ) {
       setExportError("Upload a video and wait for the graphic to load.");
       return;
@@ -3130,8 +3345,10 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     }
 
     const frame = readVideoFrame(master?.viewModelInstance);
-    const previousSpanish = spanish.value;
-    const languages: Array<"ENGLISH" | "SPANISH"> = ["ENGLISH", "SPANISH"];
+    const restoreLanguage =
+      langMode === "all" ? "ENGLISH" : langModeToLanguage(langMode);
+    const clock = readCanonicalClock12(masterVmi, restoreLanguage);
+    const languages = EXPORT_LANGUAGES;
     const gen = ++videoGenRef.current;
     const fps = 30;
     const frameDuration = 1 / fps;
@@ -3141,9 +3358,10 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     setExportError(null);
     setExportProgress(0);
 
-    // Pause the secondary main clip during encode (keeps CPU free), but we'll
-    // still play the secondary bumper so Both-view mirrors the left pane.
+    // Pause secondary main clips during encode (keeps CPU free), but we'll
+    // still play secondary bumpers so All-view mirrors the left pane.
     secondaryMainVideoRef.current?.pause();
+    portugueseMainVideoRef.current?.pause();
 
     const clipDuration = Math.max(0.001, end - start);
     const bumperDuration =
@@ -3158,21 +3376,24 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     };
 
     const recordLanguage = async (
-      language: "ENGLISH" | "SPANISH",
+      language: GraphicLanguage,
       langIndex: number
     ): Promise<Blob> => {
-      spanish.value = language === "SPANISH";
+      setLanguageEnum(masterVmi, language);
+      applyClockForLanguage(masterVmi, language, clock);
       setWhoWasItString(
         masterVmi,
         resolveWhoWasItValue(
           whoWasItMode,
           language,
           whoWasItEnglish,
-          whoWasItSpanish
+          whoWasItSpanish,
+          whoWasItPortuguese
         )
       );
       setPreviewBool(masterVmi, false);
       setPreviewBool(secondaryRef.current?.viewModelInstance, false);
+      setPreviewBool(portuguesePaneRef.current?.viewModelInstance, false);
       reportProgress(langIndex, 0);
       await waitFrames(6);
       if (gen !== videoGenRef.current) {
@@ -3215,6 +3436,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           await seekVideoTo(bumper, 0);
         }
         secondaryBumperVideoRef.current?.pause();
+        portugueseBumperVideoRef.current?.pause();
         main.pause();
         await seekVideoTo(main, start);
         await waitForDecodedFrame(main);
@@ -3258,9 +3480,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         if (bumper) {
           phase = "bumper";
           setVideoPhase("bumper");
-          const bumpers = [bumper, secondaryBumperVideoRef.current].filter(
-            (video): video is HTMLVideoElement => Boolean(video)
-          );
+          const bumpers = [
+            bumper,
+            secondaryBumperVideoRef.current,
+            portugueseBumperVideoRef.current,
+          ].filter((video): video is HTMLVideoElement => Boolean(video));
           await Promise.all(bumpers.map((video) => seekVideoTo(video, 0)));
           await Promise.all(bumpers.map((video) => waitForDecodedFrame(video)));
           await Promise.all(bumpers.map((video) => video.play()));
@@ -3349,6 +3573,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           main.pause();
           bumper?.pause();
           secondaryBumperVideoRef.current?.pause();
+          portugueseBumperVideoRef.current?.pause();
         }
         return recorded;
       }
@@ -3443,9 +3668,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         if (bumper) {
           phase = "bumper";
           setVideoPhase("bumper");
-          const bumpers = [bumper, secondaryBumperVideoRef.current].filter(
-            (video): video is HTMLVideoElement => Boolean(video)
-          );
+          const bumpers = [
+            bumper,
+            secondaryBumperVideoRef.current,
+            portugueseBumperVideoRef.current,
+          ].filter((video): video is HTMLVideoElement => Boolean(video));
           await Promise.all(bumpers.map((video) => seekVideoTo(video, 0)));
           await Promise.all(bumpers.map((video) => waitForDecodedFrame(video)));
           // Keep encoding continuous across the bumper; audio will be silence
@@ -3476,6 +3703,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         main.pause();
         bumper?.pause();
         secondaryBumperVideoRef.current?.pause();
+        portugueseBumperVideoRef.current?.pause();
       }
 
       await output.finalize();
@@ -3487,7 +3715,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     };
 
     try {
-      const finished: Array<{ language: "ENGLISH" | "SPANISH"; blob: Blob }> = [];
+      const finished: Array<{ language: GraphicLanguage; blob: Blob }> = [];
       for (let langIndex = 0; langIndex < languages.length; langIndex += 1) {
         if (gen !== videoGenRef.current) {
           return;
@@ -3500,7 +3728,7 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         finished.push({ language, blob });
       }
       setExportProgress(100);
-      // Save only once both MP4s are fully encoded (share sheet → Camera Roll on mobile).
+      // Save only once all MP4s are fully encoded (share sheet → Camera Roll on mobile).
       await saveFiles(
         finished.map(({ language, blob }) => ({
           blob,
@@ -3508,11 +3736,18 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         }))
       );
     } finally {
-      spanish.value =
-        langMode === "spanish" ? true : langMode === "english" ? false : previousSpanish;
-      if (langMode === "both") {
-        spanish.value = false;
-      }
+      setLanguageEnum(masterVmi, restoreLanguage);
+      applyClockForLanguage(masterVmi, restoreLanguage, clock);
+      setWhoWasItString(
+        masterVmi,
+        resolveWhoWasItValue(
+          whoWasItMode,
+          restoreLanguage,
+          whoWasItEnglish,
+          whoWasItSpanish,
+          whoWasItPortuguese
+        )
+      );
       setVideoPhase("done");
       setVideoBusy(false);
       setPreviewMode(true);
@@ -3550,9 +3785,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     }
   };
 
-  const showBoth = langMode === "both";
+  const showAll = langMode === "all";
+  const activeLanguage =
+    langMode === "all" ? "ENGLISH" : langModeToLanguage(langMode);
   const controlVmi = masterTick > 0 ? masterRef.current?.viewModelInstance ?? null : null;
-  const gizmoAllowed = !showBoth && !framingActive;
+  const gizmoAllowed = !showAll && !framingActive;
   const sourceMode = mediaMode === "map" ? "map" : "file";
 
   const onMasterVideoLoadedMetadata = useCallback((video: HTMLVideoElement) => {
@@ -3566,22 +3803,26 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     setPlayheadTime(0);
   }, []);
 
-  // Keep the Spanish duplicate clip aligned when Both view mounts or seeks.
+  // Keep duplicate clips aligned when All view mounts or seeks.
   useEffect(() => {
-    if (!showBoth || !videoActive) {
+    if (!showAll || !videoActive) {
       return;
     }
     const time = playheadTime ?? trimStart;
-    const secondary = secondaryMainVideoRef.current;
-    if (!secondary) {
-      return;
+    for (const secondary of [
+      secondaryMainVideoRef.current,
+      portugueseMainVideoRef.current,
+    ]) {
+      if (!secondary) {
+        continue;
+      }
+      try {
+        secondary.currentTime = time;
+      } catch {
+        /* ignore */
+      }
     }
-    try {
-      secondary.currentTime = time;
-    } catch {
-      /* ignore */
-    }
-  }, [playheadTime, showBoth, trimStart, videoActive, secondaryTick]);
+  }, [playheadTime, showAll, trimStart, videoActive, secondaryTick, portugueseTick]);
 
   return (
     <div className="page-shell graphics-gen">
@@ -3613,7 +3854,8 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
             options={[
               { id: "english", label: "English" },
               { id: "spanish", label: "Spanish" },
-              { id: "both", label: "Both" },
+              { id: "portuguese", label: "Portuguese" },
+              { id: "all", label: "All" },
             ]}
           />
 
@@ -3629,15 +3871,15 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
               onStatus={setMapStatus}
               mapRef={mapRef}
             />
-            <div className={`graphics-gen__panes${showBoth ? " is-both" : ""}`}>
+            <div className={`graphics-gen__panes${showAll ? " is-all" : ""}`}>
               <RivePane
                 key="master"
-                spanish={langMode === "spanish"}
+                language={activeLanguage}
                 gizmoEnabled={gizmoAllowed}
                 gizmoActive={gizmoActive}
                 setGizmoActive={setGizmoActive}
                 onReady={onMasterReady}
-                label={showBoth ? "English" : undefined}
+                label={showAll ? "English" : undefined}
                 framing={framingActive}
                 videoUnderlay={videoActive}
                 videoUrl={videoUrl}
@@ -3651,23 +3893,41 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
                 }}
                 onBumperEnded={handleBumperEnded}
               />
-              {showBoth ? (
-                <RivePane
-                  key="secondary-es"
-                  spanish
-                  gizmoEnabled={false}
-                  gizmoActive={false}
-                  setGizmoActive={() => undefined}
-                  onReady={onSecondaryReady}
-                  label="Spanish"
-                  framing={framingActive}
-                  videoUnderlay={videoActive}
-                  videoUrl={videoUrl}
-                  videoPhase={videoPhase}
-                  mainVideoRef={secondaryMainVideoRef}
-                  bumperVideoRef={secondaryBumperVideoRef}
-                  videoMuted
-                />
+              {showAll ? (
+                <>
+                  <RivePane
+                    key="secondary-es"
+                    language="SPANISH"
+                    gizmoEnabled={false}
+                    gizmoActive={false}
+                    setGizmoActive={() => undefined}
+                    onReady={onSecondaryReady}
+                    label="Spanish"
+                    framing={framingActive}
+                    videoUnderlay={videoActive}
+                    videoUrl={videoUrl}
+                    videoPhase={videoPhase}
+                    mainVideoRef={secondaryMainVideoRef}
+                    bumperVideoRef={secondaryBumperVideoRef}
+                    videoMuted
+                  />
+                  <RivePane
+                    key="secondary-pt"
+                    language="PORTUGUESE"
+                    gizmoEnabled={false}
+                    gizmoActive={false}
+                    setGizmoActive={() => undefined}
+                    onReady={onPortugueseReady}
+                    label="Portuguese"
+                    framing={framingActive}
+                    videoUnderlay={videoActive}
+                    videoUrl={videoUrl}
+                    videoPhase={videoPhase}
+                    mainVideoRef={portugueseMainVideoRef}
+                    bumperVideoRef={portugueseBumperVideoRef}
+                    videoMuted
+                  />
+                </>
               ) : null}
             </div>
           </div>
@@ -3676,11 +3936,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
             {framingActive
               ? "Map framing: pan/zoom the map behind the graphic, then hit Confirm map frame."
               : videoActive
-                ? showBoth
-                  ? "Both view duplicates the clip under each language. Switch to English/Spanish to move/scale framing."
+                ? showAll
+                  ? "All view duplicates the clip under each language. Switch to a single language to move/scale framing."
                   : "Click the graphic to move/scale the video. Intro fires at trim start, outro 0.5s before trim end, then the bumper."
-                : showBoth
-                  ? "Gizmo is hidden in Both view. Switch to English or Spanish to move/scale the image."
+                : showAll
+                  ? "Gizmo is hidden in All view. Switch to a single language to move/scale the image."
                   : "Click the graphic to show the move/scale gizmo. Click outside to hide it."}
           </p>
         </div>
@@ -3892,7 +4152,10 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           <section className="graphics-gen__section">
             <h2>Date & time</h2>
             <BoundDateField viewModelInstance={controlVmi} />
-            <BoundTimeField viewModelInstance={controlVmi} />
+            <BoundTimeField
+              viewModelInstance={controlVmi}
+              hourMode={hourModeForLanguage(activeLanguage)}
+            />
           </section>
 
           <section className="graphics-gen__section">
@@ -3935,6 +4198,19 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
                     }
                   />
                 </label>
+                <label className="graphics-gen__field">
+                  <span>Who was it (Portuguese)</span>
+                  <input
+                    type="text"
+                    className="graphics-gen__field-input--caps"
+                    autoCapitalize="characters"
+                    placeholder="ICE E A POLÍCIA"
+                    value={whoWasItPortuguese}
+                    onChange={(event) =>
+                      setWhoWasItPortuguese(event.target.value.toUpperCase())
+                    }
+                  />
+                </label>
               </>
             ) : null}
             <BoundDetainedField viewModelInstance={controlVmi} />
@@ -3969,8 +4245,8 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
             </button>
             <p className="graphics-gen__dropzone-hint">
               {mediaMode === "video"
-                ? "Exports English and Spanish MP4s (trim + overlay + bumper)"
-                : "Exports English and Spanish PNGs"}
+                ? "Exports English, Spanish, and Portuguese MP4s (trim + overlay + bumper)"
+                : "Exports English, Spanish, and Portuguese PNGs"}
             </p>
             {exportError ? <p className="graphics-gen__error">{exportError}</p> : null}
           </div>

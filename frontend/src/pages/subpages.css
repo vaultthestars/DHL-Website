@@ -491,8 +491,13 @@
   outline-offset: 1px;
 }
 
-.graphics-gen__panes.is-both {
+.graphics-gen__panes.is-both,
+.graphics-gen__panes.is-all {
   grid-template-columns: 1fr 1fr;
+}
+
+.graphics-gen__panes.is-all {
+  grid-template-columns: 1fr 1fr 1fr;
 }
 
 .graphics-gen__pane {
@@ -1025,7 +1030,8 @@
     height: auto;
   }
 
-  .graphics-gen__panes.is-both {
+  .graphics-gen__panes.is-both,
+  .graphics-gen__panes.is-all {
     grid-template-columns: 1fr;
   }
 }
