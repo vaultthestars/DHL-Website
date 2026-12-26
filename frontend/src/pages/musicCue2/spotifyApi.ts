@@ -82,6 +82,11 @@ const normalizeLibrary = (payload: LibraryPayload) => {
     artist: song.artist ?? "",
     album: song.album ?? "",
     genre: song.genre ?? "",
+    genres: Array.isArray(song.genres)
+      ? song.genres.filter((g) => typeof g === "string" && g.trim())
+      : song.genre?.trim()
+        ? [song.genre.trim()]
+        : [],
     year: song.year ?? 0,
     durationMs: song.durationMs ?? 0,
     playlists: Array.isArray(song.playlists) ? song.playlists : [],

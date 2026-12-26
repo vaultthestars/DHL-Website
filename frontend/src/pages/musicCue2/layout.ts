@@ -24,6 +24,12 @@ export function songClusterIds(
     return [artist];
   }
   if (mode === "genre") {
+    const fromList = (song.genres ?? [])
+      .map((g) => g.trim())
+      .filter((g) => g && g.toLowerCase() !== "unknown");
+    if (fromList.length > 0) {
+      return fromList;
+    }
     const genre = song.genre.trim();
     if (!genre || genre.toLowerCase() === "unknown") {
       return ["Unknown Genre"];

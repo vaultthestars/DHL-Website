@@ -15,6 +15,7 @@ import {
   cacheEntryIsFinal,
   clearArtistGenreCache,
   fetchArtistGenreFromMusicBrainz,
+  genresFromCacheEntry,
   loadArtistGenreCache,
   normalizeArtistKey,
   saveArtistGenreCache,
@@ -270,20 +271,29 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     let cancelled = false;
     const cache = loadArtistGenreCache();
 
-    // Apply cached genres immediately.
+    // Apply cached genres immediately (including multi-tag upgrades).
     setSongs((prev) => {
       let changed = false;
       const next = prev.map((song) => {
-        if (!songNeedsGenreLookup(song.genre)) {
+        const key = normalizeArtistKey(song.artist);
+        const genres = genresFromCacheEntry(cache[key]);
+        if (genres.length === 0) {
           return song;
         }
-        const key = normalizeArtistKey(song.artist);
-        const hit = cache[key];
-        if (!hit?.genre) {
+        // Fill missing genres, or expand a prior single-genre MB apply.
+        const needsFill = songNeedsGenreLookup(song);
+        const existing = song.genres ?? [];
+        const canUpgrade =
+          needsFill ||
+          existing.length < genres.length ||
+          genres.some(
+            (g) => !existing.some((e) => e.toLowerCase() === g.toLowerCase())
+          );
+        if (!canUpgrade) {
           return song;
         }
         changed = true;
-        return { ...song, genre: hit.genre };
+        return { ...song, genre: genres[0], genres };
       });
       return changed ? next : prev;
     });
@@ -291,7 +301,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     const pendingArtists: string[] = [];
     const seen = new Set<string>();
     for (const song of songs) {
-      if (!songNeedsGenreLookup(song.genre)) {
+      if (!songNeedsGenreLookup(song)) {
         continue;
       }
       const key = normalizeArtistKey(song.artist);
@@ -330,18 +340,19 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           failed += 1;
         }
 
-        if (entry.genre) {
+        const genres = genresFromCacheEntry(entry);
+        if (genres.length > 0) {
           setSongs((prev) => {
             let changed = false;
             const next = prev.map((song) => {
               if (normalizeArtistKey(song.artist) !== key) {
                 return song;
               }
-              if (!songNeedsGenreLookup(song.genre)) {
+              if (!songNeedsGenreLookup(song)) {
                 return song;
               }
               changed = true;
-              return { ...song, genre: entry.genre };
+              return { ...song, genre: genres[0], genres };
             });
             return changed ? next : prev;
           });

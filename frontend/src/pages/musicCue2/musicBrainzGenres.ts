@@ -72,32 +72,6 @@ export const cacheEntryIsFinal = (
   entry: ArtistGenreCacheEntry | undefined
 ): boolean => Boolean(entry && entry.ok !== false);
 
-const pickPrimaryGenre = (
-  tags: Array<{ count?: number; name?: string }> | undefined,
-  genres: Array<{ count?: number; name?: string }> | undefined
-): { genre: string; tags: string[] } => {
-  const pool = [
-    ...(genres ?? []).map((g) => ({
-      name: (g.name ?? "").trim(),
-      count: g.count ?? 0,
-    })),
-    ...(tags ?? []).map((t) => ({
-      name: (t.name ?? "").trim(),
-      count: t.count ?? 0,
-    })),
-  ].filter((entry) => entry.name);
-
-  pool.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  const unique: string[] = [];
-  for (const entry of pool) {
-    if (!unique.includes(entry.name)) {
-      unique.push(entry.name);
-    }
-  }
-  const genre = unique[0] ?? "";
-  return { genre, tags: unique.slice(0, 8) };
-};
-
 const titleCaseGenre = (value: string): string => {
   if (!value) {
     return "";
@@ -114,6 +88,56 @@ const titleCaseGenre = (value: string): string => {
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
     .join("");
+};
+
+const pickPrimaryGenre = (
+  tagList: Array<{ count?: number; name?: string }> | undefined,
+  genreList: Array<{ count?: number; name?: string }> | undefined
+): { genre: string; tags: string[] } => {
+  const pool = [
+    ...(genreList ?? []).map((g) => ({
+      name: (g.name ?? "").trim(),
+      count: g.count ?? 0,
+    })),
+    ...(tagList ?? []).map((t) => ({
+      name: (t.name ?? "").trim(),
+      count: t.count ?? 0,
+    })),
+  ].filter((entry) => entry.name);
+
+  pool.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  const unique: string[] = [];
+  for (const entry of pool) {
+    if (!unique.some((name) => name.toLowerCase() === entry.name.toLowerCase())) {
+      unique.push(entry.name);
+    }
+  }
+  // Cap membership so one artist doesn't join dozens of clusters.
+  const tags = unique.slice(0, 5).map(titleCaseGenre);
+  const genre = tags[0] ?? "";
+  return { genre, tags };
+};
+
+/** Title-cased genre list from a cache entry (tags preferred). */
+export const genresFromCacheEntry = (
+  entry: ArtistGenreCacheEntry | undefined
+): string[] => {
+  if (!entry || entry.ok === false) {
+    return [];
+  }
+  const raw =
+    entry.tags.length > 0 ? entry.tags : entry.genre ? [entry.genre] : [];
+  const out: string[] = [];
+  for (const name of raw) {
+    const titled = titleCaseGenre(name.trim());
+    if (!titled || titled.toLowerCase() === "unknown") {
+      continue;
+    }
+    if (!out.some((g) => g.toLowerCase() === titled.toLowerCase())) {
+      out.push(titled);
+    }
+  }
+  return out.slice(0, 5);
 };
 
 const emptyFailure = (): ArtistGenreCacheEntry => ({
@@ -216,7 +240,16 @@ export const fetchArtistGenreFromMusicBrainz = (
   return scheduled;
 };
 
-export const songNeedsGenreLookup = (genre: string | undefined | null): boolean => {
-  const g = (genre ?? "").trim().toLowerCase();
+export const songNeedsGenreLookup = (song: {
+  genre?: string | null;
+  genres?: string[] | null;
+}): boolean => {
+  const fromList = (song.genres ?? [])
+    .map((g) => g.trim().toLowerCase())
+    .filter((g) => g && g !== "unknown" && g !== "unknown genre");
+  if (fromList.length > 0) {
+    return false;
+  }
+  const g = (song.genre ?? "").trim().toLowerCase();
   return !g || g === "unknown" || g === "unknown genre";
 };

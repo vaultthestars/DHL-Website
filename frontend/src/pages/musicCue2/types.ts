@@ -3,7 +3,10 @@ export type MusicCue2Song = {
   title: string;
   artist: string;
   album: string;
+  /** Primary / legacy single genre (first of `genres` when multi). */
   genre: string;
+  /** All genres this song belongs to (MusicBrainz may supply several). */
+  genres?: string[];
   year: number;
   durationMs: number;
   playlists: string[];
