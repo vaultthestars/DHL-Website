@@ -156,16 +156,16 @@ const resolveSpotifyPagePath = (
 const formatSpotifyApiError = (status: number, path: string, spotifyMessage?: string): string => {
   const normalizedMessage = spotifyMessage?.toLowerCase() ?? "";
   if (status === 429) {
-    return "Spotify rate limit reached. Progress saved — wait for the countdown, then click Resume load & share.";
+    return `Spotify rate limit reached (${path}). Wait a moment and try again.`;
   }
   if (status === 504) {
-    return "Spotify library import timed out. Try again in a moment.";
+    return `Spotify request timed out (${path}). Try again in a moment.`;
   }
   if (status === 503 || status === 502) {
-    return "Spotify is temporarily unavailable. Progress saved — wait a moment, then click Resume load & share.";
+    return `Spotify is temporarily unavailable (${path}).`;
   }
   if (normalizedMessage.includes("timed out") || normalizedMessage.includes("timeout")) {
-    return "Spotify API timed out. Progress saved — wait a moment, then click Resume load & share.";
+    return `Spotify API timed out (${path}).`;
   }
   if (
     status === 403 &&
@@ -334,7 +334,12 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     return refreshed.accessToken;
   };
 
-  const spotifyFetch = async <T>(path: string, init?: RequestInit, attempt = 0): Promise<T> => {
+  const spotifyFetch = async <T>(
+    path: string,
+    init?: RequestInit,
+    attempt = 0,
+    timeoutMs = SPOTIFY_REQUEST_TIMEOUT_MS
+  ): Promise<T> => {
     const accessToken = await getAccessToken();
     let response: Response;
     try {
@@ -345,44 +350,58 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
           "Content-Type": "application/json",
           ...(init?.headers ?? {}),
         },
-        signal: AbortSignal.timeout(SPOTIFY_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       const timedOut =
         error instanceof Error &&
-        (error.name === "TimeoutError" || error.name === "AbortError" || error.message.includes("timeout"));
+        (error.name === "TimeoutError" ||
+          error.name === "AbortError" ||
+          error.message.includes("timeout"));
       if (timedOut && attempt < SPOTIFY_FETCH_MAX_ATTEMPTS - 1) {
         await sleep(parseRetryAfterMs(null, attempt));
-        return spotifyFetch<T>(path, init, attempt + 1);
+        return spotifyFetch<T>(path, init, attempt + 1, timeoutMs);
       }
       if (timedOut) {
-        throw new Error("Spotify API timed out. Progress saved — wait a moment, then click Resume load & share.");
+        throw new Error(`Spotify API timed out (${path}).`);
       }
       throw error;
     }
     if (response.status === 429) {
-      const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
       const retryAfterRaw = response.headers.get("Retry-After");
-      const parsedRetryAfter = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : Number.NaN;
-      const retryAfterSeconds = Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
-        ? Math.min(parsedRetryAfter, 3_600)
-        : 300;
+      const parsedRetryAfter = retryAfterRaw
+        ? Number.parseInt(retryAfterRaw, 10)
+        : Number.NaN;
+      const retryAfterSeconds =
+        Number.isFinite(parsedRetryAfter) && parsedRetryAfter > 0
+          ? Math.min(parsedRetryAfter, 3_600)
+          : 300;
       throw new SpotifyRateLimitError(
         formatSpotifyApiError(429, path, payload.error?.message),
         retryAfterSeconds
       );
     }
     if (!response.ok) {
-      const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
-      if (SPOTIFY_TRANSIENT_STATUSES.has(response.status) && attempt < SPOTIFY_FETCH_MAX_ATTEMPTS - 1) {
-        await sleep(parseRetryAfterMs(response.headers.get("Retry-After"), attempt));
-        return spotifyFetch<T>(path, init, attempt + 1);
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: { message?: string };
+      };
+      if (
+        SPOTIFY_TRANSIENT_STATUSES.has(response.status) &&
+        attempt < SPOTIFY_FETCH_MAX_ATTEMPTS - 1
+      ) {
+        await sleep(
+          parseRetryAfterMs(response.headers.get("Retry-After"), attempt)
+        );
+        return spotifyFetch<T>(path, init, attempt + 1, timeoutMs);
       }
-      throw new Error(formatSpotifyApiError(response.status, path, payload.error?.message));
+      throw new Error(
+        formatSpotifyApiError(response.status, path, payload.error?.message)
+      );
     }
     // Spotify often returns 201 Created with an empty body for playlist item adds.
-    // Calling response.json() on that throws and made us treat a successful add as failure
-    // (or abort before verification) — leaving empty playlists.
     const rawText = await response.text();
     if (!rawText) {
       return {} as T;
@@ -791,34 +810,96 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     return /^[A-Za-z0-9]{22}$/.test(trimmed);
   };
 
-  const addTracksToPlaylist = async (playlistId: string, trackIds: string[]): Promise<void> => {
+  const isTransientSpotifyFailure = (message: string): boolean =>
+    /temporarily unavailable|502|503|504|timed out|timeout|rate limit/i.test(
+      message
+    );
+
+  const playlistItemCount = async (playlistId: string): Promise<number> => {
+    const page = await spotifyFetch<{ total?: number; items?: unknown[] }>(
+      `/playlists/${playlistId}/items?limit=1&fields=total,items`
+    );
+    if (typeof page.total === "number") {
+      return page.total;
+    }
+    return page.items?.length ?? 0;
+  };
+
+  /** POST one small URI batch with long timeout + extra retries (70-track PUTs 502 easily). */
+  const postTrackBatch = async (
+    playlistId: string,
+    uris: string[]
+  ): Promise<void> => {
+    const path = `/playlists/${playlistId}/items`;
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try {
+        if (attempt > 0) {
+          await sleep(400 * 2 ** (attempt - 1));
+        }
+        await spotifyFetch(
+          path,
+          { method: "POST", body: JSON.stringify({ uris }) },
+          0,
+          15_000
+        );
+        return;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        if (!isTransientSpotifyFailure(lastError.message)) {
+          throw lastError;
+        }
+      }
+    }
+    throw lastError ?? new Error(`Failed to add tracks to ${playlistId}.`);
+  };
+
+  /**
+   * Append tracks in tiny batches. Returns how many items the playlist reports
+   * afterward (may be partial if a later batch keeps 502ing).
+   */
+  const fillPlaylistTracks = async (
+    playlistId: string,
+    trackIds: string[]
+  ): Promise<number> => {
     if (trackIds.length === 0) {
-      return;
+      return 0;
     }
     const uris = trackIds.map((id) => toSpotifyTrackUri(id));
-    // Smaller batches + brief gaps — large single POSTs were 502/timing out on mobile play-cue.
-    const batchSize = 50;
+    const batchSize = 10;
+    let lastError: Error | null = null;
     for (let index = 0; index < uris.length; index += batchSize) {
       if (index > 0) {
-        await sleep(200);
+        await sleep(450);
       }
       const batch = uris.slice(index, index + batchSize);
       try {
-        await spotifyFetch(`/playlists/${playlistId}/items`, {
-          method: "POST",
-          body: JSON.stringify({ uris: batch }),
-        });
-      } catch (itemsError) {
-        // Fallback to legacy /tracks path if /items rejects the POST.
-        try {
-          await spotifyFetch(`/playlists/${playlistId}/tracks`, {
-            method: "POST",
-            body: JSON.stringify({ uris: batch }),
-          });
-        } catch {
-          throw itemsError;
+        await postTrackBatch(playlistId, batch);
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+        const count = await playlistItemCount(playlistId).catch(() => 0);
+        if (count > 0) {
+          // Partial fill beats an empty playlist.
+          return count;
         }
+        throw lastError;
       }
+    }
+    await sleep(600);
+    const total = await playlistItemCount(playlistId).catch(() => 0);
+    if (total === 0 && lastError) {
+      throw lastError;
+    }
+    return total;
+  };
+
+  const addTracksToPlaylist = async (
+    playlistId: string,
+    trackIds: string[]
+  ): Promise<void> => {
+    const count = await fillPlaylistTracks(playlistId, trackIds);
+    if (count === 0 && trackIds.length > 0) {
+      throw new Error("Could not add tracks to the MusicCue playlist.");
     }
   };
 
@@ -846,63 +927,39 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     }
   };
 
-  const playlistItemCount = async (playlistId: string): Promise<number> => {
-    const page = await spotifyFetch<{ total?: number; items?: unknown[] }>(
-      `/playlists/${playlistId}/items?limit=1&fields=total,items`
-    );
-    if (typeof page.total === "number") {
-      return page.total;
-    }
-    return page.items?.length ?? 0;
-  };
-
-  const replacePlaylistTracks = async (playlistId: string, trackIds: string[]): Promise<void> => {
+  const replacePlaylistTracks = async (
+    playlistId: string,
+    trackIds: string[]
+  ): Promise<void> => {
     if (trackIds.length === 0) {
       return;
     }
+    // Avoid one giant PUT of 70+ uris — that 502s often. Seed with a small PUT,
+    // then append the rest in tiny POSTs.
     const uris = trackIds.map((id) => toSpotifyTrackUri(id));
-
-    // Prefer PUT replace. Never clear afterward on a false-empty read — that was
-    // wiping successful writes (Spotify can lag briefly after PUT).
+    const seed = uris.slice(0, 10);
     try {
-      await spotifyFetch(`/playlists/${playlistId}/items`, {
-        method: "PUT",
-        body: JSON.stringify({ uris: uris.slice(0, 100) }),
-      });
-      if (uris.length > 100) {
-        await addTracksToPlaylist(playlistId, trackIds.slice(100));
-      }
-      await sleep(300);
-      const count = await playlistItemCount(playlistId);
-      if (count > 0) {
-        return;
-      }
-      // PUT reported success but playlist still empty — append without clearing.
-      await addTracksToPlaylist(playlistId, trackIds);
-      await sleep(300);
-      if ((await playlistItemCount(playlistId)) > 0) {
-        return;
-      }
-      throw new Error("Could not write tracks into the MusicCue playlist.");
-    } catch (putError) {
-      const putMessage =
-        putError instanceof Error ? putError.message : String(putError);
-      // Only clear+rebuild when PUT itself failed.
-      if (putMessage.includes("Could not write tracks")) {
-        throw putError;
-      }
+      await spotifyFetch(
+        `/playlists/${playlistId}/items`,
+        { method: "PUT", body: JSON.stringify({ uris: seed }) },
+        0,
+        15_000
+      );
+    } catch {
       try {
         await clearPlaylistItems(playlistId);
       } catch {
-        /* may already be empty */
+        /* empty ok */
       }
-      await addTracksToPlaylist(playlistId, trackIds);
-      await sleep(300);
-      if ((await playlistItemCount(playlistId)) === 0) {
-        throw new Error(
-          `Could not write tracks into the MusicCue playlist (${putMessage}).`
-        );
-      }
+      await postTrackBatch(playlistId, seed);
+    }
+    if (trackIds.length > 10) {
+      await fillPlaylistTracks(playlistId, trackIds.slice(10));
+    }
+    await sleep(500);
+    const count = await playlistItemCount(playlistId).catch(() => 0);
+    if (count === 0) {
+      throw new Error("Could not write tracks into the MusicCue playlist.");
     }
   };
 
@@ -1019,34 +1076,32 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
   const createFreshCuePlaylist = async (trackIds: string[]) => {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const name = `MusicCue Cue ${stamp}`;
-    const created = await spotifyFetch<{ id: string; name: string }>("/me/playlists", {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        public: false,
-        description: "Created by Music Cue (fresh cue playlist)",
-      }),
-    });
+    const created = await spotifyFetch<{ id: string; name: string }>(
+      "/me/playlists",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          public: false,
+          description: "Created by Music Cue (fresh cue playlist)",
+        }),
+      },
+      0,
+      15_000
+    );
     if (!created?.id) {
       throw new Error("Spotify created a playlist but returned no id.");
     }
     // Give Spotify a moment before writing items into a brand-new playlist.
-    await sleep(1000);
+    await sleep(1200);
     let fillError: Error | null = null;
+    let count = 0;
     try {
-      // PUT replace is what works on desktop overwrite — use it on empty new playlists too.
-      await replacePlaylistTracks(created.id, trackIds);
+      count = await fillPlaylistTracks(created.id, trackIds);
     } catch (error) {
       fillError = error instanceof Error ? error : new Error(String(error));
-      try {
-        await addTracksWithRetry(created.id, trackIds);
-        fillError = null;
-      } catch (retryError) {
-        fillError =
-          retryError instanceof Error ? retryError : new Error(String(retryError));
-      }
+      count = await playlistItemCount(created.id).catch(() => 0);
     }
-    const count = await playlistItemCount(created.id).catch(() => 0);
     if (count === 0) {
       const detail = fillError?.message ?? "no error detail";
       throw new Error(
@@ -1054,7 +1109,10 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       );
     }
     cacheNowPlayingPlaylistId(created.id);
-    return buildPlaylistResult(created.id, created.name || name, trackIds);
+    return {
+      ...buildPlaylistResult(created.id, created.name || name, trackIds),
+      matchedCount: count,
+    };
   };
 
   const playCue = async (
