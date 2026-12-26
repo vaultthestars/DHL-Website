@@ -24,17 +24,3 @@ export const isExcludedPlaylistName = (name: string): boolean => {
 
 export const isNowPlayingPlaylistName = (name: string): boolean =>
   (NOW_PLAYING_PLAYLIST_NAMES as readonly string[]).includes(name);
-
-/**
- * True for the canonical now-playing names and user-renamed variants
- * (e.g. MusicCue_01, MusicCue-Now Playing).
- */
-export const isMusicCuePlaybackPlaylist = (name: string): boolean => {
-  if (!name) {
-    return false;
-  }
-  if (isNowPlayingPlaylistName(name)) {
-    return true;
-  }
-  return /^music\s*cue([_\s\-—–]|$)/i.test(name.trim());
-};

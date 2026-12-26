@@ -21,7 +21,6 @@ import {
   loadMockSpotifyLibrary,
   loadSpotifyLibrary,
   playSpotifyCue,
-  wakeSpotifyMobileApp,
 } from "./spotifyApi";
 import type {
   ClusterMode,
@@ -159,8 +158,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       const loaded = await loadMockSpotifyLibrary("full");
       setSongs(loaded.songs);
       setStats(loaded.stats);
-      // Do NOT write mock songs into the personal Spotify IndexedDB cache —
-      // that made Connect think Apple/mock ids were real Spotify track ids.
+      await saveCachedSpotifyLibrary(loaded.songs, loaded.stats);
       setLoadProgress(1);
       setMessage(
         `Mock library · ${loaded.songs.length.toLocaleString()} tracks`
@@ -211,21 +209,14 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           if (cancelled) {
             return;
           }
-          const looksLikeSpotify =
-            cached?.songs.some((song) => /^[A-Za-z0-9]{22}$/.test(song.id)) ??
-            false;
-          if (cached?.songs.length && looksLikeSpotify) {
+          if (cached?.songs.length) {
             setSongs(cached.songs);
             setStats(cached.stats);
             setMessage(
               `Cached library · ${cached.songs.length.toLocaleString()} tracks`
             );
           } else {
-            setMessage(
-              cached?.songs.length
-                ? "Connected — cached library isn't Spotify data. Click Reload library."
-                : "Connected — reload your library."
-            );
+            setMessage("Connected — reload your library.");
           }
         } catch {
           if (!cancelled) {
@@ -407,31 +398,16 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
 
       setMessage(`Starting playback · ${ids.length} tracks…`);
       try {
-        const result = await playSpotifyCue(ids, safeIndex);
+        await playSpotifyCue(ids, safeIndex);
         beginPlayback(ids, safeIndex, true);
-        if (result.playlistName) {
-          setMessage(
-            `Playing · ${result.playlistName}${
-              result.matchedCount != null ? ` · ${result.matchedCount} tracks` : ""
-            }`
-          );
-        }
       } catch (error) {
         // Still run the visual mock so the cue is playable offline / without a device.
         beginPlayback(ids, safeIndex, false);
-        const raw =
+        setMessage(
           error instanceof Error
-            ? error.message
-            : "Visual playback (Spotify unavailable).";
-        const needsWake =
-          /no active spotify|no spotify devices|iphone|play any song/i.test(
-            raw
-          );
-        if (needsWake) {
-          wakeSpotifyMobileApp();
-        }
-        // Always keep the server message — especially playlist create results.
-        setMessage(`${raw} · visual playback`);
+            ? `${error.message} · visual playback`
+            : "Visual playback (Spotify unavailable)."
+        );
       }
     },
     [beginPlayback, status?.connected]

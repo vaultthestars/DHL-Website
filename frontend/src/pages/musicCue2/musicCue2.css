@@ -415,7 +415,7 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
 .music-cue-2__status {
   flex: 0 0 auto;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 1rem;
   padding: 0.45rem 0.9rem;
@@ -423,16 +423,13 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
   font-size: 0.68rem;
   letter-spacing: 0.06em;
   color: var(--mc2-text-dim);
-  max-height: 30vh;
-  overflow-y: auto;
 }
 
 .music-cue-2__status-main {
   min-width: 0;
-  flex: 1;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .music-cue-2__hover {
@@ -506,8 +503,6 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
     right: 0.45rem;
     top: 0.55rem;
     bottom: 0.55rem;
-    /* Absorb touches so collapse/expand can't fall through to canvas draw. */
-    pointer-events: auto;
   }
 
   .music-cue-2__queue.is-mobile.is-collapsed {

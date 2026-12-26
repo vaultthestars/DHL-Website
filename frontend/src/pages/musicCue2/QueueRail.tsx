@@ -1,5 +1,4 @@
 import React, { useEffect, useRef, useState } from "react";
-import { suppressCanvasGestures } from "./canvasGestureGuard";
 import type { MusicCue2Song } from "./types";
 
 type QueueRailProps = {
@@ -145,21 +144,12 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   } in queue`;
   const mobileCollapsed = isMobile && collapsed;
 
-  const blockCanvasBleed = (
-    event: React.SyntheticEvent | React.TouchEvent | React.PointerEvent
-  ) => {
-    event.stopPropagation();
-    suppressCanvasGestures(500);
-  };
-
   return (
     <aside
       className={`music-cue-2__queue${exiting ? " is-exiting" : ""}${
         isMobile ? " is-mobile" : ""
       }${mobileCollapsed ? " is-collapsed" : ""}`}
       aria-label="Drawn queue"
-      onPointerDown={blockCanvasBleed}
-      onTouchStart={blockCanvasBleed}
     >
       {mobileCollapsed ? (
         <button
@@ -167,11 +157,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
           className="music-cue-2__queue-tab"
           aria-expanded={false}
           aria-label={`Expand queue · ${countLabel}`}
-          onPointerDown={blockCanvasBleed}
-          onClick={() => {
-            suppressCanvasGestures(500);
-            setCollapsed(false);
-          }}
+          onClick={() => setCollapsed(false)}
         >
           <span className="music-cue-2__queue-tab-label">{countLabel}</span>
         </button>
@@ -184,11 +170,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                 className="music-cue-2__queue-collapse"
                 aria-expanded={true}
                 aria-label="Collapse queue"
-                onPointerDown={blockCanvasBleed}
-                onClick={() => {
-                  suppressCanvasGestures(500);
-                  setCollapsed(true);
-                }}
+                onClick={() => setCollapsed(true)}
               >
                 <span className="music-cue-2__queue-count">{countLabel}</span>
                 <span className="music-cue-2__queue-collapse-icon" aria-hidden="true">
