@@ -159,6 +159,12 @@ function App() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("open") === "music-cue-2") {
       setCurrpage(MUSIC_CUE_2_PAGE);
+      if (params.get("spotify") === "connected") {
+        consumeMusicCue2AuthReturn();
+        const url = new URL(window.location.href);
+        url.searchParams.delete("spotify");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+      }
       return;
     }
     if (params.get("open") === "music") {

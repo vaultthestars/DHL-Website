@@ -1,3 +1,4 @@
+import { sanitizeMusicCue2Library } from "./playlistFilter";
 import type { MusicCue2LibraryStats, MusicCue2Song } from "./types";
 
 /** Same IndexedDB as Music Cue 1.0 so a previously loaded personal library is reused. */
@@ -45,8 +46,8 @@ export const loadCachedSpotifyLibrary = async (): Promise<{
     if (!cached?.songs?.length) {
       return null;
     }
-    return {
-      songs: cached.songs.map((song) => ({
+    return sanitizeMusicCue2Library(
+      cached.songs.map((song) => ({
         id: song.id,
         title: song.title ?? "",
         artist: song.artist ?? "",
@@ -56,8 +57,8 @@ export const loadCachedSpotifyLibrary = async (): Promise<{
         durationMs: song.durationMs ?? 0,
         playlists: Array.isArray(song.playlists) ? song.playlists : [],
       })),
-      stats: cached.stats,
-    };
+      cached.stats
+    );
   } finally {
     db.close();
   }

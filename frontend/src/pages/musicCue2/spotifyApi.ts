@@ -1,4 +1,5 @@
 import { saveCachedSpotifyLibrary } from "./libraryCache";
+import { sanitizeMusicCue2Library } from "./playlistFilter";
 import { beginSpotifyAuth } from "./spotifyAuth";
 import type {
   MusicCue2ConnectionStatus,
@@ -36,12 +37,17 @@ export const connectSpotify = async (): Promise<void> => {
 export const disconnectSpotify = (): Promise<{ ok: true }> =>
   fetchJson("/api/spotify/disconnect", { method: "POST" });
 
-export const loadSpotifyLibrary = async (): Promise<{
-  songs: MusicCue2Song[];
-  stats: MusicCue2LibraryStats | null;
-  displayName: string | null;
-}> => {
-  const payload = await fetchJson<LibraryPayload>("/api/spotify/library");
+/** Start Spotify playback for a drawn cue (requires an active Spotify device). */
+export const playSpotifyCue = (
+  trackIds: string[]
+): Promise<{ ok?: boolean; playlistUrl?: string | null }> =>
+  fetchJson("/api/spotify/play-cue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trackIds }),
+  });
+
+const normalizeLibrary = (payload: LibraryPayload) => {
   const songs = (payload.songs ?? []).map((song) => ({
     id: song.id,
     title: song.title ?? "",
@@ -52,11 +58,41 @@ export const loadSpotifyLibrary = async (): Promise<{
     durationMs: song.durationMs ?? 0,
     playlists: Array.isArray(song.playlists) ? song.playlists : [],
   }));
-  const stats = payload.stats ?? null;
-  await saveCachedSpotifyLibrary(songs, stats);
+  const sanitized = sanitizeMusicCue2Library(songs, payload.stats ?? null);
   return {
-    songs,
-    stats,
+    songs: sanitized.songs,
+    stats: sanitized.stats,
     displayName: payload.contributor?.name ?? null,
   };
+};
+
+export const loadSpotifyLibrary = async (): Promise<{
+  songs: MusicCue2Song[];
+  stats: MusicCue2LibraryStats | null;
+  displayName: string | null;
+}> => {
+  const payload = await fetchJson<LibraryPayload>("/api/spotify/library");
+  const normalized = normalizeLibrary(payload);
+  await saveCachedSpotifyLibrary(normalized.songs, normalized.stats);
+  return normalized;
+};
+
+/** Local mock in Spotify library payload shape (from Apple Music Library.xml). */
+export const loadMockSpotifyLibrary = async (
+  size: "full" | "sample" = "full"
+): Promise<{
+  songs: MusicCue2Song[];
+  stats: MusicCue2LibraryStats | null;
+  displayName: string | null;
+}> => {
+  const path =
+    size === "sample"
+      ? "/music-cue-2/mockSpotifyLibrary.sample.json"
+      : "/music-cue-2/mockSpotifyLibrary.json";
+  const response = await fetch(path, { credentials: "same-origin" });
+  if (!response.ok) {
+    throw new Error("Mock Spotify library file is missing.");
+  }
+  const payload = (await response.json()) as LibraryPayload;
+  return normalizeLibrary(payload);
 };

@@ -13,6 +13,9 @@ export type MusicCue2LibraryStats = {
   minYear: number;
   maxYear: number;
   genres: string[];
+  playlistIds?: string[];
+  playlistNames?: Record<string, string>;
+  playlistCounts?: Record<string, number>;
 };
 
 export type MusicCue2ConnectionStatus = {
@@ -21,10 +24,65 @@ export type MusicCue2ConnectionStatus = {
   displayName?: string | null;
 };
 
-/** World-space placement for a song (layout TBD — temporary scatter for now). */
+export type ClusterMode = "artist" | "playlist";
+export type ViewMode = "2d" | "3d";
+/** Overlay cluster↔cluster lines. */
+export type LineMode = "off" | "on";
+/** Canvas pointer behavior. */
+export type InteractionMode = "pan" | "draw";
+
+/** Visual / mock queue playback state. */
+export type QueuePlayback = {
+  songIds: string[];
+  index: number;
+  /** performance.now() when the current track started. */
+  songStartedAt: number;
+  autoFollow: boolean;
+};
+
+export type ClusterNode = {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  /** World-space radius of the cluster sphere / ring. */
+  radius: number;
+  memberCount: number;
+  birth: number;
+};
+
+/** World-space placement for a song. */
 export type SongDot = {
   song: MusicCue2Song;
   x: number;
   y: number;
+  z: number;
   colorIndex: number;
+  clusterIds: string[];
+};
+
+/** Line from a multi-cluster song to a cluster, clipped at the sphere surface. */
+export type MembershipSegment = {
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
+};
+
+/** Line between two clusters that share one or more songs. */
+export type ClusterLinkSegment = {
+  aId: string;
+  bId: string;
+  sharedCount: number;
+  /** 0..1 brightness weight from sharedCount / maxShared. */
+  weight: number;
+  x1: number;
+  y1: number;
+  z1: number;
+  x2: number;
+  y2: number;
+  z2: number;
 };

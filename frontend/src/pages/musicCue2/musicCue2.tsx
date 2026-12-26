@@ -1,32 +1,83 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { pagesetter, reactvar } from "../../App";
 import type { Viewport } from "../../hooks/useWindowSize";
-import { buildTemporarySongDots } from "./layout";
-import { loadCachedSpotifyLibrary } from "./libraryCache";
+import { stepClusterSimulation } from "./clusterPhysics";
+import {
+  buildClusteredSongDots,
+  buildClusterLinkSegments,
+  buildInitialClusters,
+  WORLD_CENTER,
+} from "./layout";
+import { loadCachedSpotifyLibrary, saveCachedSpotifyLibrary } from "./libraryCache";
 import "./musicCue2.css";
+import { QueueRail } from "./QueueRail";
 import { SongDotsCanvas } from "./SongDotsCanvas";
 import {
   connectSpotify,
   disconnectSpotify,
   getSpotifyStatus,
+  loadMockSpotifyLibrary,
   loadSpotifyLibrary,
+  playSpotifyCue,
 } from "./spotifyApi";
-import type { MusicCue2ConnectionStatus, MusicCue2Song } from "./types";
+import type {
+  ClusterMode,
+  ClusterNode,
+  LineMode,
+  MusicCue2ConnectionStatus,
+  MusicCue2LibraryStats,
+  MusicCue2Song,
+  QueuePlayback,
+  ViewMode,
+} from "./types";
 
 type Point = { x: number; y: number };
 
+const isLocalHost = (): boolean => {
+  if (typeof window === "undefined") {
+    return false;
+  }
+  const host = window.location.hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+};
+
 const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const [songs, setSongs] = useState<MusicCue2Song[]>([]);
+  const [stats, setStats] = useState<MusicCue2LibraryStats | null>(null);
   const [status, setStatus] = useState<MusicCue2ConnectionStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const [loadProgress, setLoadProgress] = useState<number | null>(null);
   const [message, setMessage] = useState<string>("Loading…");
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [hoverPos, setHoverPos] = useState<{ x: number; y: number } | null>(null);
+  const [clusterMode, setClusterMode] = useState<ClusterMode>("playlist");
+  const [viewMode, setViewMode] = useState<ViewMode>("2d");
+  const [lineMode, setLineMode] = useState<LineMode>("on");
+  const [queueSongIds, setQueueSongIds] = useState<string[]>([]);
+  const [drawingQueue, setDrawingQueue] = useState(false);
+  const [playback, setPlayback] = useState<QueuePlayback | null>(null);
+  const [playbackProgress, setPlaybackProgress] = useState(0);
+  const [clusters, setClusters] = useState<ClusterNode[]>([]);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const progressTimerRef = useRef<number | null>(null);
+  const clustersRef = useRef<ClusterNode[]>([]);
+  const draggingIdsRef = useRef<Set<string>>(new Set());
+  const viewModeRef = useRef<ViewMode>(viewMode);
+  const clusterModeRef = useRef<ClusterMode>(clusterMode);
+  const playbackRef = useRef<QueuePlayback | null>(null);
+  const songByIdRef = useRef(new Map<string, MusicCue2Song>());
+  const local = isLocalHost();
 
-  const dots = useMemo(() => buildTemporarySongDots(songs), [songs]);
+  viewModeRef.current = viewMode;
+  clusterModeRef.current = clusterMode;
+  playbackRef.current = playback;
+
+  // 3D starts on a Fibonacci sphere (artist stays put; playlist then force-sims).
+  const useFibonacciLayout = viewMode === "3d";
+  const forceSimEnabled = !(viewMode === "3d" && clusterMode === "artist");
+
   const songById = useMemo(() => {
     const map = new Map<string, MusicCue2Song>();
     for (const song of songs) {
@@ -34,10 +85,45 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     }
     return map;
   }, [songs]);
+  songByIdRef.current = songById;
+
+  const dots = useMemo(
+    () => buildClusteredSongDots(songs, clusters, clusterMode),
+    [songs, clusters, clusterMode]
+  );
+
+  const clusterLinkSegments = useMemo(
+    () =>
+      lineMode === "on"
+        ? buildClusterLinkSegments(songs, clusters, clusterMode)
+        : [],
+    [lineMode, songs, clusters, clusterMode]
+  );
 
   const hoveredSong = hoveredId ? songById.get(hoveredId) ?? null : null;
   const selectedSong = selectedId ? songById.get(selectedId) ?? null : null;
   const focusSong = hoveredSong ?? selectedSong;
+
+  const stopProgressCrawl = useCallback(() => {
+    if (progressTimerRef.current != null) {
+      window.clearInterval(progressTimerRef.current);
+      progressTimerRef.current = null;
+    }
+    setLoadProgress(null);
+  }, []);
+
+  const startProgressCrawl = useCallback(() => {
+    stopProgressCrawl();
+    setLoadProgress(0.04);
+    progressTimerRef.current = window.setInterval(() => {
+      setLoadProgress((prev) => {
+        const current = prev ?? 0.04;
+        return current + (0.9 - current) * 0.045;
+      });
+    }, 120);
+  }, [stopProgressCrawl]);
+
+  useEffect(() => () => stopProgressCrawl(), [stopProgressCrawl]);
 
   const refreshStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -45,42 +131,154 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       const next = await getSpotifyStatus();
       setStatus(next);
     } catch (error) {
-      setStatus({ configured: false, connected: false });
-      setMessage(error instanceof Error ? error.message : "Could not check Spotify.");
+      setStatus({ configured: local, connected: false });
+      if (!local) {
+        setMessage(
+          error instanceof Error ? error.message : "Could not check Spotify."
+        );
+      }
     } finally {
       setStatusLoading(false);
     }
-  }, []);
+  }, [local]);
+
+  const handleLoadMock = useCallback(async () => {
+    setLoadingLibrary(true);
+    startProgressCrawl();
+    setMessage("Loading mock library…");
+    try {
+      const loaded = await loadMockSpotifyLibrary("full");
+      setSongs(loaded.songs);
+      setStats(loaded.stats);
+      await saveCachedSpotifyLibrary(loaded.songs, loaded.stats);
+      setLoadProgress(1);
+      setMessage(
+        `Mock library · ${loaded.songs.length.toLocaleString()} tracks`
+      );
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Could not load mock library."
+      );
+    } finally {
+      window.setTimeout(() => stopProgressCrawl(), 280);
+      setLoadingLibrary(false);
+    }
+  }, [startProgressCrawl, stopProgressCrawl]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      let nextStatus: MusicCue2ConnectionStatus | null = null;
       try {
-        const cached = await loadCachedSpotifyLibrary();
-        if (cancelled) {
-          return;
-        }
-        if (cached?.songs.length) {
-          setSongs(cached.songs);
-          setMessage(
-            `Cached library · ${cached.songs.length.toLocaleString()} tracks`
-          );
-        } else {
-          setMessage("Connect Spotify, then load your library.");
-        }
-      } catch {
+        nextStatus = await getSpotifyStatus();
         if (!cancelled) {
-          setMessage("Connect Spotify, then load your library.");
+          setStatus(nextStatus);
+        }
+      } catch (error) {
+        nextStatus = { configured: local, connected: false };
+        if (!cancelled) {
+          setStatus(nextStatus);
+          if (!local) {
+            setMessage(
+              error instanceof Error
+                ? error.message
+                : "Could not check Spotify."
+            );
+          }
+        }
+      } finally {
+        if (!cancelled) {
+          setStatusLoading(false);
         }
       }
-      if (!cancelled) {
-        await refreshStatus();
+      if (cancelled) {
+        return;
       }
+
+      if (nextStatus?.connected) {
+        try {
+          const cached = await loadCachedSpotifyLibrary();
+          if (cancelled) {
+            return;
+          }
+          if (cached?.songs.length) {
+            setSongs(cached.songs);
+            setStats(cached.stats);
+            setMessage(
+              `Cached library · ${cached.songs.length.toLocaleString()} tracks`
+            );
+          } else {
+            setMessage("Connected — reload your library.");
+          }
+        } catch {
+          if (!cancelled) {
+            setMessage("Connected — reload your library.");
+          }
+        }
+        return;
+      }
+
+      // Logged out: always start on the mock library.
+      await handleLoadMock();
     })();
     return () => {
       cancelled = true;
     };
-  }, [refreshStatus]);
+  }, [handleLoadMock, local]);
+
+  // Rebuild clusters when library / cluster mode / layout changes.
+  useEffect(() => {
+    const layoutKind = useFibonacciLayout
+      ? "fibonacci-sphere"
+      : clusterMode === "artist"
+        ? "disc"
+        : "ring";
+    const next = buildInitialClusters(
+      songs,
+      clusterMode,
+      stats,
+      performance.now(),
+      layoutKind
+    );
+    clustersRef.current = next;
+    setClusters(next);
+  }, [clusterMode, songs, stats, useFibonacciLayout]);
+
+  // Continuous cluster force sim — skipped for 3D artist Fibonacci layout.
+  useEffect(() => {
+    if (!forceSimEnabled) {
+      return undefined;
+    }
+    let raf = 0;
+    let frame = 0;
+    const loop = (now: number) => {
+      if (
+        clustersRef.current.length > 0 &&
+        !(
+          viewModeRef.current === "3d" &&
+          clusterModeRef.current === "artist"
+        )
+      ) {
+        clustersRef.current = stepClusterSimulation(clustersRef.current, {
+          now,
+          dim: viewModeRef.current === "3d" ? 3 : 2,
+          draggingIds: draggingIdsRef.current,
+          centerX: WORLD_CENTER,
+          centerY: WORLD_CENTER,
+          centerZ: 0,
+          // 2D: no universal center spring (avoids a tight trypophobic clump).
+          centerPull: viewModeRef.current === "3d",
+        });
+        frame += 1;
+        if (frame % 2 === 0 || draggingIdsRef.current.size > 0) {
+          setClusters(clustersRef.current);
+        }
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [forceSimEnabled]);
 
   const handleConnect = async () => {
     setMessage("Redirecting to Spotify…");
@@ -93,10 +291,14 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
 
   const handleLoadLibrary = async () => {
     setLoadingLibrary(true);
+    startProgressCrawl();
     setMessage("Loading library from Spotify…");
     try {
       const loaded = await loadSpotifyLibrary();
       setSongs(loaded.songs);
+      setStats(loaded.stats);
+      await saveCachedSpotifyLibrary(loaded.songs, loaded.stats);
+      setLoadProgress(1);
       setMessage(
         loaded.displayName
           ? `${loaded.displayName} · ${loaded.songs.length.toLocaleString()} tracks`
@@ -108,6 +310,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         error instanceof Error ? error.message : "Could not load Spotify library."
       );
     } finally {
+      window.setTimeout(() => stopProgressCrawl(), 280);
       setLoadingLibrary(false);
     }
   };
@@ -118,13 +321,122 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       setStatus((prev) =>
         prev ? { ...prev, connected: false, displayName: null } : prev
       );
-      setMessage("Disconnected. Cached tracks stay on this device until you reload.");
+      await handleLoadMock();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Could not disconnect.");
+      setMessage(error instanceof Error ? error.message : "Could not log out.");
     }
   };
 
-  const canLoad = Boolean(status?.connected) && !loadingLibrary && !statusLoading;
+  const handleClusterDragStart = useCallback((clusterId: string) => {
+    draggingIdsRef.current = new Set([clusterId]);
+  }, []);
+
+  const handleClusterDragEnd = useCallback(() => {
+    draggingIdsRef.current = new Set();
+  }, []);
+
+  const handleClusterMove = useCallback((clusterId: string, x: number, y: number) => {
+    clustersRef.current = clustersRef.current.map((cluster) =>
+      cluster.id === clusterId ? { ...cluster, x, y } : cluster
+    );
+    setClusters(clustersRef.current);
+  }, []);
+
+  const queueSongs = useMemo(
+    () =>
+      queueSongIds
+        .map((id) => songById.get(id))
+        .filter((song): song is MusicCue2Song => Boolean(song)),
+    [queueSongIds, songById]
+  );
+
+  const handlePlayQueue = useCallback(
+    async (ids: string[]) => {
+      if (!ids.length) {
+        return;
+      }
+      const startMock = () => {
+        setPlayback({
+          songIds: ids,
+          index: 0,
+          songStartedAt: performance.now(),
+          autoFollow: true,
+        });
+        setPlaybackProgress(0);
+        setMessage(`Playing queue · ${ids.length} tracks`);
+      };
+
+      if (!status?.connected) {
+        startMock();
+        return;
+      }
+
+      setMessage(`Starting playback · ${ids.length} tracks…`);
+      try {
+        await playSpotifyCue(ids);
+        startMock();
+      } catch (error) {
+        // Still run the visual mock so the cue is playable offline / without a device.
+        startMock();
+        setMessage(
+          error instanceof Error
+            ? `${error.message} · visual playback`
+            : "Visual playback (Spotify unavailable)."
+        );
+      }
+    },
+    [status?.connected]
+  );
+
+  // Starting a new draw clears the queue — stop any running playback too.
+  useEffect(() => {
+    if (queueSongIds.length === 0 && playback) {
+      setPlayback(null);
+      setPlaybackProgress(0);
+    }
+  }, [queueSongIds.length, playback]);
+
+  // Advance mock / visual playback using each track's durationMs.
+  useEffect(() => {
+    if (!playback) {
+      return undefined;
+    }
+    let raf = 0;
+    const loop = (now: number) => {
+      const current = playbackRef.current;
+      if (!current) {
+        return;
+      }
+      const song = songByIdRef.current.get(current.songIds[current.index]);
+      const duration = Math.max(1200, song?.durationMs || 30000);
+      const t = (now - current.songStartedAt) / duration;
+      if (t >= 1) {
+        if (current.index + 1 < current.songIds.length) {
+          const next = {
+            ...current,
+            index: current.index + 1,
+            songStartedAt: now,
+          };
+          playbackRef.current = next;
+          setPlayback(next);
+          setPlaybackProgress(0);
+        } else {
+          playbackRef.current = null;
+          setPlayback(null);
+          setPlaybackProgress(0);
+          setMessage("Queue finished.");
+          return;
+        }
+      } else {
+        setPlaybackProgress(t);
+      }
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [playback?.songIds, playback?.index, playback?.songStartedAt]);
+
+  const connected = Boolean(status?.connected);
 
   return (
     <div className="music-cue-2">
@@ -155,7 +467,12 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
             </svg>
           </button>
           <h1 className="music-cue-2__title">Music Cue 2.0</h1>
-          <span className="music-cue-2__subtitle">single-user · gpu dots</span>
+          <span className="music-cue-2__subtitle music-cue-2__subtitle--desktop">
+            click and drag to navigate, shift drag to draw queue
+          </span>
+          <span className="music-cue-2__subtitle music-cue-2__subtitle--mobile">
+            pinch to navigate, drag to draw queue
+          </span>
         </div>
 
         <div className="music-cue-2__actions">
@@ -164,43 +481,121 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
               <span key={i} className="music-cue-2__swatch" />
             ))}
           </div>
+
+          <div className="music-cue-2__segment" role="group" aria-label="View mode">
+            {(
+              [
+                { id: "2d", label: "2D" },
+                { id: "3d", label: "3D" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`music-cue-2__segment-btn${
+                  viewMode === option.id ? " is-active" : ""
+                }`}
+                onClick={() => setViewMode(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="music-cue-2__segment" role="group" aria-label="Cluster mode">
+            {(
+              [
+                { id: "artist", label: "Artist" },
+                { id: "playlist", label: "Playlist" },
+              ] as const
+            ).map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`music-cue-2__segment-btn${
+                  clusterMode === option.id ? " is-active" : ""
+                }`}
+                onClick={() => setClusterMode(option.id)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`music-cue-2__btn${
+              lineMode === "on" ? " music-cue-2__btn--filled" : ""
+            }`}
+            aria-pressed={lineMode === "on"}
+            onClick={() =>
+              setLineMode((prev) => (prev === "on" ? "off" : "on"))
+            }
+          >
+            {lineMode === "on" ? "Lines on" : "Lines off"}
+          </button>
+
           <button
             type="button"
             className="music-cue-2__btn"
             onClick={() => {
-              void handleConnect();
+              if (connected) {
+                void handleLoadLibrary();
+              } else {
+                void handleConnect();
+              }
             }}
-            disabled={status?.configured === false}
+            disabled={
+              loadingLibrary ||
+              statusLoading ||
+              (!connected && status?.configured === false && !local)
+            }
           >
-            {status?.connected ? "Reconnect" : "Connect Spotify"}
+            {loadingLibrary
+              ? "Loading…"
+              : connected
+                ? "Reload library"
+                : "Connect Spotify"}
           </button>
-          <button
-            type="button"
-            className="music-cue-2__btn"
-            onClick={() => {
-              void handleLoadLibrary();
-            }}
-            disabled={!canLoad}
-          >
-            {loadingLibrary ? "Loading…" : songs.length ? "Reload library" : "Load library"}
-          </button>
-          {status?.connected ? (
+          {connected ? (
             <button
               type="button"
               className="music-cue-2__btn music-cue-2__btn--ghost"
               onClick={() => {
                 void handleDisconnect();
               }}
+              disabled={loadingLibrary}
             >
-              Disconnect
+              Log out
             </button>
+          ) : null}
+        </div>
+
+        <div
+          className={`music-cue-2__progress-track${
+            loadProgress != null ? " is-active" : ""
+          }`}
+          aria-hidden={loadProgress == null}
+        >
+          {loadProgress != null ? (
+            <div
+              className="music-cue-2__progress-bar"
+              style={{ width: `${Math.min(100, loadProgress * 100)}%` }}
+            />
           ) : null}
         </div>
       </header>
 
       <div className="music-cue-2__stage" ref={stageRef}>
         <SongDotsCanvas
+          viewMode={viewMode}
+          lineMode={lineMode}
           dots={dots}
+          clusters={clusters}
+          clusterLinkSegments={clusterLinkSegments}
+          queueSongIds={queueSongIds}
+          playback={playback}
+          playbackProgress={playbackProgress}
           hoveredId={hoveredId}
           onHover={(id, clientX, clientY) => {
             setHoveredId(id);
@@ -212,13 +607,38 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
             setHoverPos({ x: clientX - rect.left, y: clientY - rect.top });
           }}
           onSelect={setSelectedId}
+          onQueueChange={setQueueSongIds}
+          onDrawingChange={setDrawingQueue}
+          onPlayQueue={(ids) => {
+            void handlePlayQueue(ids);
+          }}
+          onBreakAutoFollow={() => {
+            setPlayback((prev) =>
+              prev && prev.autoFollow ? { ...prev, autoFollow: false } : prev
+            );
+          }}
+          onResumeAutoFollow={() => {
+            setPlayback((prev) =>
+              prev && !prev.autoFollow ? { ...prev, autoFollow: true } : prev
+            );
+          }}
+          onClusterMove={handleClusterMove}
+          onClusterDragStart={handleClusterDragStart}
+          onClusterDragEnd={handleClusterDragEnd}
+        />
+
+        <QueueRail
+          songs={queueSongs}
+          drawing={drawingQueue}
+          activeIndex={playback?.index ?? -1}
+          activeProgress={playback ? playbackProgress : -1}
         />
 
         {songs.length === 0 ? (
           <div className="music-cue-2__empty">
             <p>
-              Every track in your Spotify library will appear as a point. Placement is
-              temporary — we will shape the layout next.
+              Every track appears as a point inside artist or playlist clusters. Drag
+              rings in 2D; orbit a Fibonacci sphere in 3D.
             </p>
           </div>
         ) : null}
@@ -241,11 +661,23 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         <span className="music-cue-2__status-main">{message}</span>
         <span>
           {songs.length
-            ? `${songs.length.toLocaleString()} dots · drag to pan · scroll to zoom`
+            ? `${songs.length.toLocaleString()} dots · ${clusters.length.toLocaleString()} clusters · ${viewMode.toUpperCase()}${
+                useFibonacciLayout
+                  ? clusterMode === "artist"
+                    ? " · fibonacci sphere"
+                    : " · fibonacci → sim"
+                  : clusterMode === "artist"
+                    ? " · disc"
+                    : " · drag clusters"
+              }${
+                queueSongIds.length
+                  ? ` · queue ${queueSongIds.length}`
+                  : ""
+              }`
             : statusLoading
               ? "Checking Spotify…"
-              : status?.connected
-                ? "Connected — load your library"
+              : connected
+                ? "Connected — reload your library"
                 : "Not connected"}
         </span>
       </footer>

@@ -106,19 +106,9 @@ export const App = () => {
   const showHomeButton = isEmbeddedApp();
   const [welcomeName, setWelcomeName] = useState<string | null>(null);
 
+  // Keep OAuth callback chrome-free so Music Cue 2.0 (and 1.0) never flash Win95 styling.
   if (window.location.pathname.endsWith("/spotify/callback")) {
-    return (
-      <div className={`win95-app ${embeddedClass}`}>
-        <div className="win95-workspace">
-          <div className="win95-shell">
-            <TitleBar showHomeButton={showHomeButton} welcomeName={welcomeName} />
-            <div className="win95-client">
-              <SpotifyCallback />
-            </div>
-          </div>
-        </div>
-      </div>
-    );
+    return <SpotifyCallback />;
   }
 
   return (

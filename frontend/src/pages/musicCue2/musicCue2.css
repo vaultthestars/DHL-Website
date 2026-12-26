@@ -24,6 +24,7 @@
 }
 
 .music-cue-2__chrome {
+  position: relative;
   flex: 0 0 auto;
   display: flex;
   align-items: center;
@@ -31,6 +32,27 @@
   gap: 1rem;
   padding: 0.65rem 0.9rem;
   border-bottom: 1px solid var(--mc2-line-dim);
+}
+
+.music-cue-2__progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.music-cue-2__progress-track.is-active {
+  background: transparent;
+}
+
+.music-cue-2__progress-bar {
+  height: 100%;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.35);
+  transition: width 0.12s linear;
 }
 
 .music-cue-2__brand {
@@ -51,11 +73,15 @@
 
 .music-cue-2__subtitle {
   font-size: 0.68rem;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--mc2-text-dim);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.music-cue-2__subtitle--mobile {
+  display: none;
 }
 
 .music-cue-2__actions {
@@ -93,6 +119,16 @@
   color: var(--mc2-text-dim);
 }
 
+.music-cue-2__btn--filled {
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--mc2-text);
+  border-color: var(--mc2-line);
+}
+
+.music-cue-2__btn--filled:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.2);
+}
+
 .music-cue-2__btn--home {
   width: 2rem;
   height: 2rem;
@@ -109,12 +145,230 @@
   background: var(--mc2-bg);
 }
 
-.music-cue-2__canvas {
+.music-cue-2__canvas-wrap {
+  position: absolute;
+  inset: 0;
+}
+
+.music-cue-2__underlay,
+.music-cue-2__canvas,
+.music-cue-2__overlay {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
+}
+
+.music-cue-2__underlay {
+  z-index: 0;
+  pointer-events: none;
+}
+
+.music-cue-2__canvas {
+  z-index: 1;
+  background: transparent;
+}
+
+.music-cue-2__overlay {
   touch-action: none;
-  cursor: crosshair;
+  cursor: default;
+  z-index: 2;
+}
+
+.music-cue-2__segment {
+  display: inline-flex;
+  border: 1px solid var(--mc2-line-dim);
+}
+
+.music-cue-2__segment-btn {
+  appearance: none;
+  background: transparent;
+  color: var(--mc2-text-dim);
+  border: 0;
+  border-right: 1px solid var(--mc2-line-dim);
+  padding: 0.35rem 0.55rem;
+  font: 400 0.64rem/1 Helvetica Neue, Helvetica, Arial, sans-serif;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.music-cue-2__segment-btn:last-child {
+  border-right: 0;
+}
+
+.music-cue-2__segment-btn.is-active {
+  color: var(--mc2-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.music-cue-2__queue {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 4;
+  width: min(17.5rem, 42vw);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  pointer-events: none;
+  transform: translateX(0);
+  opacity: 1;
+  transition: transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.35s ease;
+}
+
+.music-cue-2__queue.is-exiting {
+  transform: translateX(120%);
+  opacity: 0;
+}
+
+.music-cue-2__queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  overflow-x: hidden;
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+  padding-right: 0.15rem;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
+}
+
+.music-cue-2__queue-card {
+  position: relative;
+  flex: 0 0 auto;
+  border: 1px solid var(--mc2-line-dim);
+  background: rgba(0, 0, 0, 0.82);
+  padding: 0.35rem 0.65rem 0.4rem;
+  color: var(--mc2-text);
+  overflow: hidden;
+  animation: mc2-queue-fly-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.music-cue-2__queue-progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 0%;
+  background: rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.music-cue-2__queue-card--track > p {
+  position: relative;
+  z-index: 1;
+}
+
+.music-cue-2__queue-card--header {
+  flex: 0 0 auto;
+  border-color: var(--mc2-line);
+  background: rgba(0, 0, 0, 0.9);
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
+}
+
+.music-cue-2__queue-count {
+  margin: 0;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mc2-text);
+}
+
+.music-cue-2__queue-collapse {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.music-cue-2__queue-collapse-icon {
+  flex: 0 0 auto;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+.music-cue-2__queue-tab {
+  appearance: none;
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.85rem;
+  height: min(42vh, 14rem);
+  margin: 0;
+  padding: 0.55rem 0.2rem;
+  border: 1px solid var(--mc2-line-dim);
+  background: rgba(0, 0, 0, 0.9);
+  color: var(--mc2-text);
+  cursor: pointer;
+}
+
+.music-cue-2__queue-tab-label {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.music-cue-2__queue-title {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-cue-2__queue-artist {
+  margin: 0.12rem 0 0;
+  font-size: 0.68rem;
+  line-height: 1.3;
+  color: var(--mc2-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-cue-2__queue-duration {
+  margin: 0.14rem 0 0;
+  font-size: 0.62rem;
+  line-height: 1.3;
+  letter-spacing: 0.06em;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+@keyframes mc2-queue-fly-in {
+  from {
+    opacity: 0;
+    transform: translate(28%, 42vh);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
 }
 
 .music-cue-2__empty {
@@ -217,7 +471,33 @@
     justify-content: flex-start;
   }
 
-  .music-cue-2__subtitle {
+  .music-cue-2__subtitle--desktop {
     display: none;
+  }
+
+  .music-cue-2__subtitle--mobile {
+    display: inline;
+  }
+
+  .music-cue-2__queue.is-mobile {
+    width: min(17.5rem, 78vw);
+    right: 0.45rem;
+    top: 0.55rem;
+    bottom: 0.55rem;
+  }
+
+  .music-cue-2__queue.is-mobile.is-collapsed {
+    width: auto;
+    bottom: auto;
+    left: auto;
+    right: 0.45rem;
+    top: 50%;
+    transform: translateY(-50%);
+    gap: 0;
+  }
+
+  .music-cue-2__queue.is-mobile.is-collapsed.is-exiting {
+    transform: translate(120%, -50%);
+    opacity: 0;
   }
 }
