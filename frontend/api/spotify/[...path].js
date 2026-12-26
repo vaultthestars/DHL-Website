@@ -1083,9 +1083,6 @@ var createSpotifyClient = (store) => {
     }
     return /^[A-Za-z0-9]{22}$/.test(trimmed);
   };
-  const isTransientSpotifyFailure = (message) => /temporarily unavailable|502|503|504|timed out|timeout|rate limit/i.test(
-    message
-  );
   const playlistItemCount = async (playlistId) => {
     const page = await spotifyFetch(
       `/playlists/${playlistId}/items?limit=1&fields=total,items`
@@ -1095,83 +1092,24 @@ var createSpotifyClient = (store) => {
     }
     return page.items?.length ?? 0;
   };
-  const postTrackBatch = async (playlistId, uris) => {
-    const path2 = `/playlists/${playlistId}/items`;
-    let lastError = null;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      try {
-        if (attempt > 0) {
-          await sleep(400 * 2 ** (attempt - 1));
-        }
-        await spotifyFetch(
-          path2,
-          { method: "POST", body: JSON.stringify({ uris }) },
-          0,
-          15e3
-        );
-        return;
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        if (!isTransientSpotifyFailure(lastError.message)) {
-          throw lastError;
-        }
-      }
-    }
-    throw lastError ?? new Error(`Failed to add tracks to ${playlistId}.`);
-  };
-  const fillPlaylistTracks = async (playlistId, trackIds) => {
+  const addTracksToPlaylist = async (playlistId, trackIds) => {
     if (trackIds.length === 0) {
-      return 0;
+      return;
     }
     const uris = trackIds.map((id) => toSpotifyTrackUri(id));
-    const batchSize = 10;
-    let lastError = null;
-    for (let index = 0; index < uris.length; index += batchSize) {
+    for (let index = 0; index < uris.length; index += 100) {
       if (index > 0) {
-        await sleep(450);
+        await sleep(250);
       }
-      const batch = uris.slice(index, index + batchSize);
-      try {
-        await postTrackBatch(playlistId, batch);
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-        const count = await playlistItemCount(playlistId).catch(() => 0);
-        if (count > 0) {
-          return count;
-        }
-        throw lastError;
-      }
-    }
-    await sleep(600);
-    const total = await playlistItemCount(playlistId).catch(() => 0);
-    if (total === 0 && lastError) {
-      throw lastError;
-    }
-    return total;
-  };
-  const addTracksToPlaylist = async (playlistId, trackIds) => {
-    const count = await fillPlaylistTracks(playlistId, trackIds);
-    if (count === 0 && trackIds.length > 0) {
-      throw new Error("Could not add tracks to the MusicCue playlist.");
-    }
-  };
-  const clearPlaylistItems = async (playlistId) => {
-    const tracksToRemove = [];
-    let path2 = `/playlists/${playlistId}/items?limit=100&fields=items(track(uri)),next`;
-    while (path2) {
-      const page = await spotifyFetch(path2);
-      for (const item of page.items ?? []) {
-        if (item.track?.uri) {
-          tracksToRemove.push({ uri: item.track.uri });
-        }
-      }
-      path2 = page.next ? toSpotifyRelativePath(page.next) : null;
-    }
-    for (let index = 0; index < tracksToRemove.length; index += 100) {
-      await spotifyFetch(`/playlists/${playlistId}/items`, {
-        method: "DELETE",
-        body: JSON.stringify({ tracks: tracksToRemove.slice(index, index + 100) })
-      });
+      await spotifyFetch(
+        `/playlists/${playlistId}/items`,
+        {
+          method: "POST",
+          body: JSON.stringify({ uris: uris.slice(index, index + 100) })
+        },
+        0,
+        15e3
+      );
     }
   };
   const replacePlaylistTracks = async (playlistId, trackIds) => {
@@ -1179,28 +1117,14 @@ var createSpotifyClient = (store) => {
       return;
     }
     const uris = trackIds.map((id) => toSpotifyTrackUri(id));
-    const seed = uris.slice(0, 10);
-    try {
-      await spotifyFetch(
-        `/playlists/${playlistId}/items`,
-        { method: "PUT", body: JSON.stringify({ uris: seed }) },
-        0,
-        15e3
-      );
-    } catch {
-      try {
-        await clearPlaylistItems(playlistId);
-      } catch {
-      }
-      await postTrackBatch(playlistId, seed);
-    }
-    if (trackIds.length > 10) {
-      await fillPlaylistTracks(playlistId, trackIds.slice(10));
-    }
-    await sleep(500);
-    const count = await playlistItemCount(playlistId).catch(() => 0);
-    if (count === 0) {
-      throw new Error("Could not write tracks into the MusicCue playlist.");
+    await spotifyFetch(
+      `/playlists/${playlistId}/items`,
+      { method: "PUT", body: JSON.stringify({ uris: uris.slice(0, 100) }) },
+      0,
+      2e4
+    );
+    if (uris.length > 100) {
+      await addTracksToPlaylist(playlistId, trackIds.slice(100));
     }
   };
   const buildPlaylistResult = (playlistId, playlistName, trackIds) => ({
@@ -1212,10 +1136,14 @@ var createSpotifyClient = (store) => {
   const findExistingNowPlayingPlaylist = async (ownerId) => {
     let next;
     let renamedFallback = null;
-    for (let pageIndex = 0; pageIndex < 2; pageIndex += 1) {
+    for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
       const page = await fetchPlaylistsPage(next);
-      const owned = page.items.filter((playlist) => playlist.owner?.id === ownerId);
-      const exact = owned.find((playlist) => isNowPlayingPlaylistName(playlist.name));
+      const owned = page.items.filter(
+        (playlist) => playlist.owner?.id === ownerId
+      );
+      const exact = owned.find(
+        (playlist) => isNowPlayingPlaylistName(playlist.name)
+      );
       if (exact) {
         return exact;
       }
@@ -1228,24 +1156,6 @@ var createSpotifyClient = (store) => {
       }
     }
     return renamedFallback;
-  };
-  const addTracksWithRetry = async (playlistId, trackIds) => {
-    let lastError = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        if (attempt > 0) {
-          await sleep(400 * attempt);
-        }
-        await addTracksToPlaylist(playlistId, trackIds);
-        if (await playlistItemCount(playlistId) > 0) {
-          return;
-        }
-        lastError = new Error("Playlist write returned success but stayed empty.");
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-      }
-    }
-    throw lastError ?? new Error("Could not add tracks to the MusicCue playlist.");
   };
   const getOrCreateNowPlayingPlaylist = async (trackIds, preferredPlaylistId) => {
     const profile = await cacheProfileInSession();
@@ -1270,16 +1180,21 @@ var createSpotifyClient = (store) => {
       cacheNowPlayingPlaylistId(playlistId);
       return buildPlaylistResult(playlistId, playlistName, trackIds);
     }
-    const created = await spotifyFetch("/me/playlists", {
-      method: "POST",
-      body: JSON.stringify({
-        name: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
-        public: false,
-        description: "Created by Music Cue"
-      })
-    });
-    await sleep(350);
-    await addTracksWithRetry(created.id, trackIds);
+    const created = await spotifyFetch(
+      "/me/playlists",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
+          public: false,
+          description: "Created by Music Cue"
+        })
+      },
+      0,
+      15e3
+    );
+    await sleep(800);
+    await replacePlaylistTracks(created.id, trackIds);
     cacheNowPlayingPlaylistId(created.id);
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
@@ -1287,16 +1202,6 @@ var createSpotifyClient = (store) => {
     if (isNowPlayingPlaylistName(name)) {
       return getOrCreateNowPlayingPlaylist(trackIds);
     }
-    const created = await spotifyFetch("/me/playlists", {
-      method: "POST",
-      body: JSON.stringify({ name, public: false, description: "Created by Music Cue" })
-    });
-    await addTracksToPlaylist(created.id, trackIds);
-    return buildPlaylistResult(created.id, created.name, trackIds);
-  };
-  const createFreshCuePlaylist = async (trackIds) => {
-    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
-    const name = `MusicCue Cue ${stamp}`;
     const created = await spotifyFetch(
       "/me/playlists",
       {
@@ -1304,35 +1209,13 @@ var createSpotifyClient = (store) => {
         body: JSON.stringify({
           name,
           public: false,
-          description: "Created by Music Cue (fresh cue playlist)"
+          description: "Created by Music Cue"
         })
-      },
-      0,
-      15e3
+      }
     );
-    if (!created?.id) {
-      throw new Error("Spotify created a playlist but returned no id.");
-    }
-    await sleep(1200);
-    let fillError = null;
-    let count = 0;
-    try {
-      count = await fillPlaylistTracks(created.id, trackIds);
-    } catch (error) {
-      fillError = error instanceof Error ? error : new Error(String(error));
-      count = await playlistItemCount(created.id).catch(() => 0);
-    }
-    if (count === 0) {
-      const detail = fillError?.message ?? "no error detail";
-      throw new Error(
-        `Created "${name}" (${created.id}) but it has 0/${trackIds.length} tracks. Last error: ${detail}`
-      );
-    }
-    cacheNowPlayingPlaylistId(created.id);
-    return {
-      ...buildPlaylistResult(created.id, created.name || name, trackIds),
-      matchedCount: count
-    };
+    await sleep(800);
+    await replacePlaylistTracks(created.id, trackIds);
+    return buildPlaylistResult(created.id, created.name, trackIds);
   };
   const playCue = async (trackIds, startIndex = 0, opts) => {
     if (trackIds.length === 0) {
@@ -1349,26 +1232,39 @@ var createSpotifyClient = (store) => {
         `Only ${spotifyIds.length}/${trackIds.length} tracks have Spotify IDs. Reload your Spotify library and redraw the cue.`
       );
     }
-    const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), spotifyIds.length - 1));
+    const safeIndex = Math.max(
+      0,
+      Math.min(Math.floor(startIndex), spotifyIds.length - 1)
+    );
     const preferMobile = Boolean(opts?.preferMobile);
     const uris = spotifyIds.map((id) => toSpotifyTrackUri(id));
     const playOpts = { preferMobile };
     let playlist;
     try {
-      playlist = await createFreshCuePlaylist(spotifyIds);
+      playlist = await getOrCreateNowPlayingPlaylist(
+        spotifyIds,
+        opts?.playlistId
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (/rate limit/i.test(message)) {
+        throw new Error(
+          `Spotify rate limit while updating the MusicCue playlist. Wait ~30s and try again. (${message})`
+        );
+      }
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          `Spotify API hiccup while filling the new playlist: ${message}`
+          `Spotify API hiccup while updating the MusicCue playlist: ${message}`
         );
       }
       throw error;
     }
-    const trackCount = await playlistItemCount(playlist.playlistId).catch(() => 0);
+    const trackCount = await playlistItemCount(playlist.playlistId).catch(
+      () => playlist.matchedCount
+    );
     if (trackCount === 0) {
       throw new Error(
-        `Created "${playlist.playlistName}" but it still has 0 tracks after add. Check that the library was reloaded from Spotify (not mock).`
+        `MusicCue playlist "${playlist.playlistName}" still has 0 tracks after write. Reload library from Spotify and try again.`
       );
     }
     let lastError = null;
@@ -1403,7 +1299,7 @@ var createSpotifyClient = (store) => {
       const playMessage = error instanceof Error ? error.message : String(error);
       const prior = lastError?.message ?? playMessage;
       throw new Error(
-        `Created "${playlist.playlistName}" with ${trackCount} tracks, but playback failed: ${prior}`
+        `Updated "${playlist.playlistName}" with ${trackCount} tracks, but playback failed: ${prior}`
       );
     }
   };
