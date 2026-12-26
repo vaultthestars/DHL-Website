@@ -70,12 +70,14 @@ export const playSpotifyCue = async (
   ok?: boolean;
   playlistId?: string;
   playlistName?: string;
+  matchedCount?: number;
   playlistUrl?: string | null;
 }> => {
   const result = await fetchJson<{
     ok?: boolean;
     playlistId?: string;
     playlistName?: string;
+    matchedCount?: number;
     playlistUrl?: string | null;
   }>("/api/spotify/play-cue", {
     method: "POST",

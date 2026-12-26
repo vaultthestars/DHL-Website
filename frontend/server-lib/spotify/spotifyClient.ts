@@ -360,9 +360,6 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       }
       throw error;
     }
-    if (response.status === 204) {
-      return {} as T;
-    }
     if (response.status === 429) {
       const payload = (await response.json().catch(() => ({}))) as { error?: { message?: string } };
       const retryAfterRaw = response.headers.get("Retry-After");
@@ -383,7 +380,18 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       }
       throw new Error(formatSpotifyApiError(response.status, path, payload.error?.message));
     }
-    return (await response.json()) as T;
+    // Spotify often returns 201 Created with an empty body for playlist item adds.
+    // Calling response.json() on that throws and made us treat a successful add as failure
+    // (or abort before verification) — leaving empty playlists.
+    const rawText = await response.text();
+    if (!rawText) {
+      return {} as T;
+    }
+    try {
+      return JSON.parse(rawText) as T;
+    } catch {
+      return {} as T;
+    }
   };
 
   const fetchAllPages = async <T>(
@@ -1039,21 +1047,26 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     const uris = spotifyIds.map((id) => toSpotifyTrackUri(id));
     const playOpts = { preferMobile };
 
-    // Playlist write is pure Web API (Spotify app does not need to be open).
-    // Mobile: always create a fresh playlist so we can tell create+add apart from overwrite bugs.
+    // Diagnostic: always mint a fresh timestamped playlist (skip overwrite path).
+    // preferMobile alone was unreliable (iOS "Request Desktop Website" spoofs UA).
     let playlist: ReturnType<typeof buildPlaylistResult>;
     try {
-      playlist = preferMobile
-        ? await createFreshCuePlaylist(spotifyIds)
-        : await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
+      playlist = await createFreshCuePlaylist(spotifyIds);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          "Spotify's API hiccuped while creating/updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
+          "Spotify's API hiccuped while creating the MusicCue playlist (server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
         );
       }
       throw error;
+    }
+
+    const trackCount = await playlistItemCount(playlist.playlistId).catch(() => 0);
+    if (trackCount === 0) {
+      throw new Error(
+        `Created "${playlist.playlistName}" but it still has 0 tracks after add. Check that the library was reloaded from Spotify (not mock).`
+      );
     }
 
     let lastError: Error | null = null;
@@ -1069,7 +1082,7 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       return {
         playlistId: playlist.playlistId,
         playlistName: playlist.playlistName,
-        matchedCount: playlist.matchedCount,
+        matchedCount: trackCount,
         requestedCount: spotifyIds.length,
         matchedTrackIds: playlist.matchedTrackIds,
       };
@@ -1083,21 +1096,18 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       return {
         playlistId: playlist.playlistId,
         playlistName: playlist.playlistName,
-        matchedCount: spotifyIds.length,
+        matchedCount: trackCount,
         requestedCount: spotifyIds.length,
         matchedTrackIds: spotifyIds,
       };
     } catch (error) {
-      // Playlist was written — don't hide that behind a Connect/device error.
       const playMessage =
         error instanceof Error ? error.message : String(error);
       const prior = lastError?.message ?? playMessage;
-      if (/no active spotify|no spotify devices|iphone|play any song/i.test(prior)) {
-        throw new Error(
-          `${prior} (Playlist was updated — only playback failed.)`
-        );
-      }
-      throw lastError ?? (error instanceof Error ? error : new Error(String(error)));
+      // Playlist create/add succeeded — keep that visible even when Connect fails.
+      throw new Error(
+        `Created "${playlist.playlistName}" with ${trackCount} tracks, but playback failed: ${prior}`
+      );
     }
   };
 

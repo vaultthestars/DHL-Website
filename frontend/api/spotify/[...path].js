@@ -733,9 +733,6 @@ var createSpotifyClient = (store) => {
       }
       throw error;
     }
-    if (response.status === 204) {
-      return {};
-    }
     if (response.status === 429) {
       const payload = await response.json().catch(() => ({}));
       const retryAfterRaw = response.headers.get("Retry-After");
@@ -754,7 +751,15 @@ var createSpotifyClient = (store) => {
       }
       throw new Error(formatSpotifyApiError(response.status, path2, payload.error?.message));
     }
-    return await response.json();
+    const rawText = await response.text();
+    if (!rawText) {
+      return {};
+    }
+    try {
+      return JSON.parse(rawText);
+    } catch {
+      return {};
+    }
   };
   const fetchAllPages = async (firstPath, collect, nextPath) => {
     const items = [];
@@ -1290,15 +1295,21 @@ var createSpotifyClient = (store) => {
     const playOpts = { preferMobile };
     let playlist;
     try {
-      playlist = preferMobile ? await createFreshCuePlaylist(spotifyIds) : await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
+      playlist = await createFreshCuePlaylist(spotifyIds);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          "Spotify's API hiccuped while creating/updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
+          "Spotify's API hiccuped while creating the MusicCue playlist (server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
         );
       }
       throw error;
+    }
+    const trackCount = await playlistItemCount(playlist.playlistId).catch(() => 0);
+    if (trackCount === 0) {
+      throw new Error(
+        `Created "${playlist.playlistName}" but it still has 0 tracks after add. Check that the library was reloaded from Spotify (not mock).`
+      );
     }
     let lastError = null;
     try {
@@ -1312,7 +1323,7 @@ var createSpotifyClient = (store) => {
       return {
         playlistId: playlist.playlistId,
         playlistName: playlist.playlistName,
-        matchedCount: playlist.matchedCount,
+        matchedCount: trackCount,
         requestedCount: spotifyIds.length,
         matchedTrackIds: playlist.matchedTrackIds
       };
@@ -1324,19 +1335,16 @@ var createSpotifyClient = (store) => {
       return {
         playlistId: playlist.playlistId,
         playlistName: playlist.playlistName,
-        matchedCount: spotifyIds.length,
+        matchedCount: trackCount,
         requestedCount: spotifyIds.length,
         matchedTrackIds: spotifyIds
       };
     } catch (error) {
       const playMessage = error instanceof Error ? error.message : String(error);
       const prior = lastError?.message ?? playMessage;
-      if (/no active spotify|no spotify devices|iphone|play any song/i.test(prior)) {
-        throw new Error(
-          `${prior} (Playlist was updated \u2014 only playback failed.)`
-        );
-      }
-      throw lastError ?? (error instanceof Error ? error : new Error(String(error)));
+      throw new Error(
+        `Created "${playlist.playlistName}" with ${trackCount} tracks, but playback failed: ${prior}`
+      );
     }
   };
   const getPlaybackState = async () => {

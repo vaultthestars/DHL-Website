@@ -407,8 +407,15 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
 
       setMessage(`Starting playback · ${ids.length} tracks…`);
       try {
-        await playSpotifyCue(ids, safeIndex);
+        const result = await playSpotifyCue(ids, safeIndex);
         beginPlayback(ids, safeIndex, true);
+        if (result.playlistName) {
+          setMessage(
+            `Playing · ${result.playlistName}${
+              result.matchedCount != null ? ` · ${result.matchedCount} tracks` : ""
+            }`
+          );
+        }
       } catch (error) {
         // Still run the visual mock so the cue is playable offline / without a device.
         beginPlayback(ids, safeIndex, false);
@@ -422,12 +429,9 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           );
         if (needsWake) {
           wakeSpotifyMobileApp();
-          setMessage(
-            "Open Spotify, play any song for a second, then return and tap Play Queue again. Showing visual playback for now."
-          );
-        } else {
-          setMessage(`${raw} · visual playback`);
         }
+        // Always keep the server message — especially playlist create results.
+        setMessage(`${raw} · visual playback`);
       }
     },
     [beginPlayback, status?.connected]
