@@ -2,7 +2,7 @@ import { stringify } from 'querystring';
 import React, { useState, Dispatch, SetStateAction, useEffect, useCallback } from 'react';
 import {Dstring, Hstring, Lstring} from "./LetterData";
 import App from "./App"
-import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, SPELLING_BEE_PAGE, CALENDAR_BRICK_PAGE, FAMILY_TREE_PAGE} from "./App"
+import {pages, pagesetter, GRAPHICS_GENERATOR_PAGE, SPELLING_BEE_PAGE, CALENDAR_BRICK_PAGE, FAMILY_TREE_PAGE, MUSIC_CUE_2_PAGE} from "./App"
 import { Button } from './button';
 import { Viewport } from './hooks/useWindowSize';
 import { MobileHomeHero } from './components/MobileHomeHero';
@@ -108,6 +108,40 @@ export default function Homepage(Timer: number, setPage: pagesetter, mousePositi
 
     return <div key = "wrapper" className = "wrapper homepage-shell">
             <div className="homepage-tool-stack homepage-tool-stack--left">
+            <button
+              type="button"
+              className="homepage-graphics-btn"
+              onClick={() => setPage(MUSIC_CUE_2_PAGE)}
+              aria-label="Music Cue 2.0"
+              title="Music Cue 2.0"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <circle
+                  cx="9"
+                  cy="17"
+                  r="2.4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <circle
+                  cx="17"
+                  cy="15"
+                  r="2.4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                />
+                <path
+                  d="M11.4 17 V7.2 L19.4 5.4 V15"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
             <button
               type="button"
               className="homepage-graphics-btn homepage-bee-btn"

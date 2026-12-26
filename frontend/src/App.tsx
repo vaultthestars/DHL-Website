@@ -12,10 +12,15 @@ import WhatsAppScanner from './pages/whatsappScanner';
 import SpellingBee from './pages/spellingBee';
 import CalendarBrick from './pages/calendarBrick';
 import FamilyTree from './pages/familyTree';
+import MusicCue2 from './pages/musicCue2/musicCue2';
 import { Analytics } from "@vercel/analytics/react"
 import { useWindowSize, Viewport } from './hooks/useWindowSize';
 import { useStableViewport } from './hooks/useStableViewport';
 import { createRandomConwayGrid, stepConway } from './lib/conway';
+import {
+  consumeMusicCue2AuthReturn,
+  peekMusicCue2AuthReturn,
+} from './pages/musicCue2/spotifyAuth';
 
 export function RootLayout({
   children,
@@ -56,6 +61,7 @@ export const WHATSAPP_SCANNER_PAGE = pages.length + 2;
 export const SPELLING_BEE_PAGE = pages.length + 3;
 export const CALENDAR_BRICK_PAGE = pages.length + 4;
 export const FAMILY_TREE_PAGE = pages.length + 5;
+export const MUSIC_CUE_2_PAGE = pages.length + 6;
 
 const allPages = [
   ...pages,
@@ -64,6 +70,7 @@ const allPages = [
   { name: "SPELLING BEE", page: SpellingBee },
   { name: "CALENDAR BRICK", page: CalendarBrick },
   { name: "FAMILY TREE", page: FamilyTree },
+  { name: "MUSIC CUE 2", page: MusicCue2 },
 ];
 
 function returnpage(currpage: number, timer: number, setter: pagesetter, mouse: point, extravars: reactvar[], viewport: Viewport, layoutViewport: Viewport): JSX.Element{
@@ -118,7 +125,20 @@ function App() {
   const [Timer, setTimer] = useState<number>(0)
   const [Currpage, setCurrpage] = useState<number>(() => {
     const params = new URLSearchParams(window.location.search);
-    return params.get("open") === "music" ? 1 : 0;
+    if (params.get("open") === "music-cue-2") {
+      return MUSIC_CUE_2_PAGE;
+    }
+    if (params.get("open") === "music") {
+      // OAuth callback always returns to ?open=music; Music Cue 2.0 may have started it.
+      if (
+        params.get("spotify") === "connected" &&
+        peekMusicCue2AuthReturn()
+      ) {
+        return MUSIC_CUE_2_PAGE;
+      }
+      return 1;
+    }
+    return 0;
   });
   const [mousePosition,setMousePosition] = React.useState<{ x: number | null; y: number | null }>({ x: null, y: null });
   const [currtab,setcurrtab] = React.useState<number>(0);
@@ -137,7 +157,22 @@ function App() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    if (params.get("open") === "music-cue-2") {
+      setCurrpage(MUSIC_CUE_2_PAGE);
+      return;
+    }
     if (params.get("open") === "music") {
+      if (
+        params.get("spotify") === "connected" &&
+        consumeMusicCue2AuthReturn()
+      ) {
+        setCurrpage(MUSIC_CUE_2_PAGE);
+        const url = new URL(window.location.href);
+        url.searchParams.set("open", "music-cue-2");
+        url.searchParams.delete("spotify");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+        return;
+      }
       setCurrpage(1);
     }
   }, []);
