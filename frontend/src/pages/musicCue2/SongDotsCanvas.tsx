@@ -4,6 +4,7 @@ import {
   projectWorld3d,
   sech,
 } from "./clusterPhysics";
+import { canvasGesturesSuppressed } from "./canvasGestureGuard";
 import { hitTestCluster2d, WORLD_CENTER } from "./layout";
 import { MUSIC_CUE_2_PALETTE_RGB } from "./palette";
 import type {
@@ -1496,6 +1497,10 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           if (event.button !== 0 && event.pointerType === "mouse") {
             return;
           }
+          // Ignore canvas gestures right after queue-rail taps (iOS bleed-through).
+          if (canvasGesturesSuppressed()) {
+            return;
+          }
           (event.target as HTMLCanvasElement).setPointerCapture(event.pointerId);
           const isTouch = event.pointerType === "touch";
           const canvas = glCanvasRef.current!;
@@ -1526,9 +1531,10 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             return;
           }
 
-          // Two touches → pinch / pan (cancel any draw).
+          // Two touches → pinch-zoom; in 3D also orbit via midpoint drag.
           if (isTouch && pointersRef.current.size >= 2) {
             if (drawingRef.current) {
+              // Cancel draw mode but keep the queue that was already collected.
               setDrawing(false);
               brushRef.current.phase = "overshoot";
               brushRef.current.target = BRUSH_OVERSHOOT;
@@ -1626,29 +1632,43 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           }
           updateOverlayCursor(localX, localY);
 
-          // Pinch zoom + two-finger pan.
+          // Pinch zoom + two-finger pan (2D) / orbit (3D).
           if (pinchRef.current && pointersRef.current.size >= 2) {
             const pts = Array.from(pointersRef.current.values());
             const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
             const midX = (pts[0].x + pts[1].x) * 0.5;
             const midY = (pts[0].y + pts[1].y) * 0.5;
             const pinch = pinchRef.current;
-            const ratio = dist / pinch.dist;
+            const ratio = dist / Math.max(1, pinch.dist);
+            const dMidX = midX - pinch.midX;
+            const dMidY = midY - pinch.midY;
             if (viewModeRef.current === "2d") {
               const halfMin = Math.min(rect.width, rect.height) * 0.5;
               view2dRef.current.scale = Math.max(8, pinch.scale2d / ratio);
               view2dRef.current.cx -=
-                ((midX - pinch.midX) * view2dRef.current.scale) / halfMin;
+                (dMidX * view2dRef.current.scale) / halfMin;
               view2dRef.current.cy -=
-                ((midY - pinch.midY) * view2dRef.current.scale) / halfMin;
+                (dMidY * view2dRef.current.scale) / halfMin;
+              pinch.scale2d = view2dRef.current.scale;
             } else {
-              view3dRef.current.scale = Math.max(0.02, pinch.scale3d * ratio);
+              // Pinch → zoom; drag midpoint → orbit.
+              view3dRef.current.scale = Math.max(
+                0.02,
+                pinch.scale3d * ratio
+              );
+              view3dRef.current.yaw -= dMidX * 0.008;
+              view3dRef.current.pitch = Math.max(
+                -1.05,
+                Math.min(1.05, view3dRef.current.pitch - dMidY * 0.008)
+              );
+              pinch.scale3d = view3dRef.current.scale;
+              if (playbackRef.current?.autoFollow && Math.hypot(dMidX, dMidY) > 4) {
+                onBreakAutoFollowRef.current();
+              }
             }
             pinch.midX = midX;
             pinch.midY = midY;
             pinch.dist = Math.max(1, dist);
-            pinch.scale2d = view2dRef.current.scale;
-            pinch.scale3d = view3dRef.current.scale;
             movedRef.current = true;
             needsDrawRef.current = true;
             return;

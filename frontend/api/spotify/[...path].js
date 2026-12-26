@@ -490,7 +490,7 @@ var SPOTIFY_SCOPES = [
   "user-read-playback-state",
   "user-modify-playback-state"
 ].join(" ");
-var NO_DEVICES_MESSAGE = "No Spotify devices found. Open the Spotify app, play any song once, then try Play again.";
+var NO_DEVICES_MESSAGE = "No active Spotify player. On iPhone: open the Spotify app, play any song for a second, return here, then tap Play Queue again.";
 var sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 var parseRetryAfterMs = (retryAfterHeader, attempt) => {
   if (retryAfterHeader) {
@@ -576,12 +576,24 @@ var formatSpotifyApiError = (status, path2, spotifyMessage) => {
   }
   return `Spotify API error (${status}) (${path2})`;
 };
-var pickPlaybackDevice = (devices) => {
+var pickPlaybackDevice = (devices, preferMobile = false) => {
   const available = devices.filter((device) => device.id && !device.is_restricted);
-  if (available.length === 0) {
+  const pool = available.length > 0 ? available : (
+    // Last resort: some iOS clients report as restricted but still accept play.
+    devices.filter((device) => Boolean(device.id))
+  );
+  if (pool.length === 0) {
     return null;
   }
-  return available.find((device) => device.is_active) ?? available.find((device) => device.type === "Computer") ?? available[0];
+  const byType = (type) => pool.find((device) => device.type === type);
+  const active = pool.find((device) => device.is_active);
+  if (active) {
+    return active;
+  }
+  if (preferMobile) {
+    return byType("Smartphone") ?? byType("Tablet") ?? byType("Computer") ?? pool[0];
+  }
+  return byType("Computer") ?? byType("Smartphone") ?? byType("Tablet") ?? pool[0];
 };
 var getSpotifyRedirectUri = () => {
   if (process.env.SPOTIFY_REDIRECT_URI) {
@@ -961,26 +973,60 @@ var createSpotifyClient = (store) => {
       playlistItemsByPlaylistId
     });
   };
-  const resolvePlaybackDeviceId = async () => {
+  const listPlaybackDevices = async () => {
     const payload = await spotifyFetch("/me/player/devices");
-    const device = pickPlaybackDevice(payload.devices ?? []);
+    return payload.devices ?? [];
+  };
+  const resolvePlaybackDeviceId = async (preferMobile = false) => {
+    let devices = await listPlaybackDevices();
+    let device = pickPlaybackDevice(devices, preferMobile);
     if (!device) {
-      throw new Error(NO_DEVICES_MESSAGE);
+      await sleep(700);
+      devices = await listPlaybackDevices();
+      device = pickPlaybackDevice(devices, preferMobile);
+    }
+    if (!device?.id) {
+      return null;
     }
     if (!device.is_active) {
-      await spotifyFetch("/me/player", {
-        method: "PUT",
-        body: JSON.stringify({ device_ids: [device.id], play: false })
-      });
+      try {
+        await spotifyFetch("/me/player", {
+          method: "PUT",
+          body: JSON.stringify({ device_ids: [device.id], play: false })
+        });
+      } catch {
+      }
     }
     return device.id;
   };
-  const startPlayback = async (body) => {
-    const deviceId = await resolvePlaybackDeviceId();
-    await spotifyFetch(`/me/player/play?device_id=${encodeURIComponent(deviceId)}`, {
-      method: "PUT",
-      body: JSON.stringify(body)
-    });
+  const startPlayback = async (body, opts) => {
+    const preferMobile = Boolean(opts?.preferMobile);
+    const deviceId = await resolvePlaybackDeviceId(preferMobile);
+    const attemptPlay = async (targetDeviceId) => {
+      const path2 = targetDeviceId ? `/me/player/play?device_id=${encodeURIComponent(targetDeviceId)}` : "/me/player/play";
+      await spotifyFetch(path2, {
+        method: "PUT",
+        body: JSON.stringify(body)
+      });
+    };
+    try {
+      await attemptPlay(deviceId);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const noDevice = message.includes("404") || message.toLowerCase().includes("no active device") || message.toLowerCase().includes("device not found");
+      if (deviceId) {
+        try {
+          await attemptPlay(null);
+          return;
+        } catch {
+        }
+      }
+      if (noDevice || !deviceId) {
+        throw new Error(NO_DEVICES_MESSAGE);
+      }
+      throw error;
+    }
   };
   const cacheNowPlayingPlaylistId = (playlistId) => {
     const tokens = store.getTokens();
@@ -1058,12 +1104,18 @@ var createSpotifyClient = (store) => {
       cacheNowPlayingPlaylistId(void 0);
     }
     if (!playlistId) {
-      for (const candidateName of NOW_PLAYING_PLAYLIST_NAMES) {
-        const existing = await findOwnedPlaylistByName(candidateName, profile.id);
-        if (existing) {
-          playlistId = existing.id;
-          break;
+      try {
+        const page = await fetchPlaylistsPage();
+        for (const candidateName of NOW_PLAYING_PLAYLIST_NAMES) {
+          const existing = page.items.find(
+            (playlist) => playlist.name === candidateName && playlist.owner?.id === profile.id
+          );
+          if (existing) {
+            playlistId = existing.id;
+            break;
+          }
         }
+      } catch {
       }
     }
     if (playlistId) {
@@ -1094,31 +1146,51 @@ var createSpotifyClient = (store) => {
     await addTracksToPlaylist(created.id, trackIds);
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
-  const playCue = async (trackIds, startIndex = 0) => {
+  const playCue = async (trackIds, startIndex = 0, opts) => {
     if (trackIds.length === 0) {
       throw new Error("No tracks to play.");
     }
     const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
-    const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
+    const preferMobile = Boolean(opts?.preferMobile);
+    const uris = trackIds.map((id) => `spotify:track:${id}`);
+    const playOpts = { preferMobile };
+    let playlist = null;
     try {
-      await startPlayback({
-        context_uri: `spotify:playlist:${playlist.playlistId}`,
-        offset: { position: safeIndex }
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not start playback.";
-      if (!message.includes("403") && !message.includes("404")) {
-        throw error;
-      }
-      const uris = trackIds.map((id) => `spotify:track:${id}`);
-      await startPlayback({ uris, offset: { position: safeIndex } });
+      playlist = await getOrCreateNowPlayingPlaylist(trackIds);
+    } catch {
+      playlist = null;
     }
-    return {
-      playlistName: playlist.playlistName,
-      matchedCount: playlist.matchedCount,
-      requestedCount: trackIds.length,
-      matchedTrackIds: playlist.matchedTrackIds
-    };
+    let lastError = null;
+    if (playlist) {
+      try {
+        await startPlayback(
+          {
+            context_uri: `spotify:playlist:${playlist.playlistId}`,
+            offset: { position: safeIndex }
+          },
+          playOpts
+        );
+        return {
+          playlistName: playlist.playlistName,
+          matchedCount: playlist.matchedCount,
+          requestedCount: trackIds.length,
+          matchedTrackIds: playlist.matchedTrackIds
+        };
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    try {
+      await startPlayback({ uris, offset: { position: safeIndex } }, playOpts);
+      return {
+        playlistName: playlist?.playlistName ?? SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
+        matchedCount: trackIds.length,
+        requestedCount: trackIds.length,
+        matchedTrackIds: trackIds
+      };
+    } catch (error) {
+      throw lastError ?? (error instanceof Error ? error : new Error(String(error)));
+    }
   };
   const getPlaybackState = async () => {
     try {
@@ -1574,11 +1646,12 @@ var handleSpotifyRoute = async (route, req, res) => {
       const body = req.body;
       const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
       const startIndex = typeof body?.startIndex === "number" && Number.isFinite(body.startIndex) ? body.startIndex : 0;
+      const preferMobile = Boolean(body?.preferMobile);
       if (trackIds.length === 0) {
         finish(400, { error: "trackIds array is required." });
         return;
       }
-      finish(200, await client.playCue(trackIds, startIndex));
+      finish(200, await client.playCue(trackIds, startIndex, { preferMobile }));
       return;
     }
     if (route === "save-playlist" && req.method === "POST") {

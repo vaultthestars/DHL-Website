@@ -235,17 +235,22 @@ export const handleSpotifyRoute = async (
     }
 
     if (route === "play-cue" && req.method === "POST") {
-      const body = req.body as { trackIds?: string[]; startIndex?: number };
+      const body = req.body as {
+        trackIds?: string[];
+        startIndex?: number;
+        preferMobile?: boolean;
+      };
       const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
       const startIndex =
         typeof body?.startIndex === "number" && Number.isFinite(body.startIndex)
           ? body.startIndex
           : 0;
+      const preferMobile = Boolean(body?.preferMobile);
       if (trackIds.length === 0) {
         finish(400, { error: "trackIds array is required." });
         return;
       }
-      finish(200, await client.playCue(trackIds, startIndex));
+      finish(200, await client.playCue(trackIds, startIndex, { preferMobile }));
       return;
     }
 

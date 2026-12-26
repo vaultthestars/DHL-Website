@@ -37,6 +37,13 @@ export const connectSpotify = async (): Promise<void> => {
 export const disconnectSpotify = (): Promise<{ ok: true }> =>
   fetchJson("/api/spotify/disconnect", { method: "POST" });
 
+const isMobileClient = (): boolean => {
+  if (typeof navigator === "undefined") {
+    return false;
+  }
+  return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+};
+
 /** Start Spotify playback for a drawn cue (requires an active Spotify device). */
 export const playSpotifyCue = (
   trackIds: string[],
@@ -45,8 +52,29 @@ export const playSpotifyCue = (
   fetchJson("/api/spotify/play-cue", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trackIds, startIndex }),
+    body: JSON.stringify({
+      trackIds,
+      startIndex,
+      preferMobile: isMobileClient(),
+    }),
   });
+
+/** Best-effort wake of the Spotify mobile app so it registers as a Connect device. */
+export const wakeSpotifyMobileApp = (): void => {
+  if (typeof document === "undefined" || !isMobileClient()) {
+    return;
+  }
+  try {
+    // Hidden iframe avoids navigating away from Music Cue.
+    const iframe = document.createElement("iframe");
+    iframe.style.display = "none";
+    iframe.src = "spotify://";
+    document.body.appendChild(iframe);
+    window.setTimeout(() => iframe.remove(), 1500);
+  } catch {
+    /* ignore */
+  }
+};
 
 export type SpotifyPlaybackState = {
   persistentId: string;

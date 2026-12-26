@@ -21,6 +21,7 @@ import {
   loadMockSpotifyLibrary,
   loadSpotifyLibrary,
   playSpotifyCue,
+  wakeSpotifyMobileApp,
 } from "./spotifyApi";
 import type {
   ClusterMode,
@@ -403,11 +404,22 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       } catch (error) {
         // Still run the visual mock so the cue is playable offline / without a device.
         beginPlayback(ids, safeIndex, false);
-        setMessage(
+        const raw =
           error instanceof Error
-            ? `${error.message} · visual playback`
-            : "Visual playback (Spotify unavailable)."
-        );
+            ? error.message
+            : "Visual playback (Spotify unavailable).";
+        const needsWake =
+          /no active spotify|no spotify devices|iphone|play any song/i.test(
+            raw
+          );
+        if (needsWake) {
+          wakeSpotifyMobileApp();
+          setMessage(
+            "Open Spotify, play any song for a second, then return and tap Play Queue again. Showing visual playback for now."
+          );
+        } else {
+          setMessage(`${raw} · visual playback`);
+        }
       }
     },
     [beginPlayback, status?.connected]

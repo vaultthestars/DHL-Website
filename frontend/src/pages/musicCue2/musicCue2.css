@@ -503,6 +503,8 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
     right: 0.45rem;
     top: 0.55rem;
     bottom: 0.55rem;
+    /* Absorb touches so collapse/expand can't fall through to canvas draw. */
+    pointer-events: auto;
   }
 
   .music-cue-2__queue.is-mobile.is-collapsed {

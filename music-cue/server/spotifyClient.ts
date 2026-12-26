@@ -72,7 +72,7 @@ type SpotifyDevice = {
 };
 
 const NO_DEVICES_MESSAGE =
-  "No Spotify devices found. Open the Spotify app, play any song once, then try Play again.";
+  "No active Spotify player. On iPhone: open the Spotify app, play any song for a second, return here, then tap Play Queue again.";
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -181,16 +181,28 @@ const formatSpotifyApiError = (status: number, path: string, spotifyMessage?: st
   return `Spotify API error (${status}) (${path})`;
 };
 
-const pickPlaybackDevice = (devices: SpotifyDevice[]): SpotifyDevice | null => {
+const pickPlaybackDevice = (
+  devices: SpotifyDevice[],
+  preferMobile = false
+): SpotifyDevice | null => {
   const available = devices.filter((device) => device.id && !device.is_restricted);
-  if (available.length === 0) {
+  const pool =
+    available.length > 0
+      ? available
+      : // Last resort: some iOS clients report as restricted but still accept play.
+        devices.filter((device) => Boolean(device.id));
+  if (pool.length === 0) {
     return null;
   }
-  return (
-    available.find((device) => device.is_active) ??
-    available.find((device) => device.type === "Computer") ??
-    available[0]
-  );
+  const byType = (type: string) => pool.find((device) => device.type === type);
+  const active = pool.find((device) => device.is_active);
+  if (active) {
+    return active;
+  }
+  if (preferMobile) {
+    return byType("Smartphone") ?? byType("Tablet") ?? byType("Computer") ?? pool[0];
+  }
+  return byType("Computer") ?? byType("Smartphone") ?? byType("Tablet") ?? pool[0];
 };
 
 export type SpotifySessionStore = {
@@ -645,29 +657,80 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     });
   };
 
-  const resolvePlaybackDeviceId = async (): Promise<string> => {
+  const listPlaybackDevices = async (): Promise<SpotifyDevice[]> => {
     const payload = await spotifyFetch<{ devices: SpotifyDevice[] }>("/me/player/devices");
-    const device = pickPlaybackDevice(payload.devices ?? []);
+    return payload.devices ?? [];
+  };
+
+  const resolvePlaybackDeviceId = async (
+    preferMobile = false
+  ): Promise<string | null> => {
+    let devices = await listPlaybackDevices();
+    let device = pickPlaybackDevice(devices, preferMobile);
+    // iOS often needs a beat before the Spotify app shows up as a Connect target.
     if (!device) {
-      throw new Error(NO_DEVICES_MESSAGE);
+      await sleep(700);
+      devices = await listPlaybackDevices();
+      device = pickPlaybackDevice(devices, preferMobile);
+    }
+    if (!device?.id) {
+      return null;
     }
 
     if (!device.is_active) {
-      await spotifyFetch("/me/player", {
-        method: "PUT",
-        body: JSON.stringify({ device_ids: [device.id], play: false }),
-      });
+      try {
+        await spotifyFetch("/me/player", {
+          method: "PUT",
+          body: JSON.stringify({ device_ids: [device.id], play: false }),
+        });
+      } catch {
+        // Transfer can fail on backgrounded iOS — still try play on that device id.
+      }
     }
 
     return device.id;
   };
 
-  const startPlayback = async (body: Record<string, unknown>): Promise<void> => {
-    const deviceId = await resolvePlaybackDeviceId();
-    await spotifyFetch(`/me/player/play?device_id=${encodeURIComponent(deviceId)}`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    });
+  const startPlayback = async (
+    body: Record<string, unknown>,
+    opts?: { preferMobile?: boolean }
+  ): Promise<void> => {
+    const preferMobile = Boolean(opts?.preferMobile);
+    const deviceId = await resolvePlaybackDeviceId(preferMobile);
+
+    const attemptPlay = async (targetDeviceId: string | null) => {
+      const path = targetDeviceId
+        ? `/me/player/play?device_id=${encodeURIComponent(targetDeviceId)}`
+        : "/me/player/play";
+      await spotifyFetch(path, {
+        method: "PUT",
+        body: JSON.stringify(body),
+      });
+    };
+
+    try {
+      await attemptPlay(deviceId);
+      return;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const noDevice =
+        message.includes("404") ||
+        message.toLowerCase().includes("no active device") ||
+        message.toLowerCase().includes("device not found");
+      // Retry once without a device pin (uses Spotify's last active player).
+      if (deviceId) {
+        try {
+          await attemptPlay(null);
+          return;
+        } catch {
+          /* fall through */
+        }
+      }
+      if (noDevice || !deviceId) {
+        throw new Error(NO_DEVICES_MESSAGE);
+      }
+      throw error;
+    }
   };
 
   const cacheNowPlayingPlaylistId = (playlistId: string | undefined): void => {
@@ -762,12 +825,21 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
       cacheNowPlayingPlaylistId(undefined);
     }
     if (!playlistId) {
-      for (const candidateName of NOW_PLAYING_PLAYLIST_NAMES) {
-        const existing = await findOwnedPlaylistByName(candidateName, profile.id);
-        if (existing) {
-          playlistId = existing.id;
-          break;
+      // Only scan the first playlist page — full-library scans often 502/timeout on mobile.
+      try {
+        const page = await fetchPlaylistsPage();
+        for (const candidateName of NOW_PLAYING_PLAYLIST_NAMES) {
+          const existing = page.items.find(
+            (playlist) =>
+              playlist.name === candidateName && playlist.owner?.id === profile.id
+          );
+          if (existing) {
+            playlistId = existing.id;
+            break;
+          }
         }
+      } catch {
+        // Create below if lookup fails.
       }
     }
     if (playlistId) {
@@ -800,36 +872,62 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
 
-  const playCue = async (trackIds: string[], startIndex = 0) => {
+  const playCue = async (
+    trackIds: string[],
+    startIndex = 0,
+    opts?: { preferMobile?: boolean }
+  ) => {
     if (trackIds.length === 0) {
       throw new Error("No tracks to play.");
     }
 
     const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
+    const preferMobile = Boolean(opts?.preferMobile);
+    const uris = trackIds.map((id) => `spotify:track:${id}`);
+    const playOpts = { preferMobile };
 
-    // Always overwrite the MusicCue now-playing playlist, then play from that context
-    // so Spotify never keeps a stale prior cue.
-    const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
+    // Overwrite the MusicCue playlist (best-effort). Don't block mobile play on this.
+    let playlist: ReturnType<typeof buildPlaylistResult> | null = null;
     try {
-      await startPlayback({
-        context_uri: `spotify:playlist:${playlist.playlistId}`,
-        offset: { position: safeIndex },
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Could not start playback.";
-      if (!message.includes("403") && !message.includes("404")) {
-        throw error;
-      }
-      // Some devices reject playlist context — fall back to explicit URI list.
-      const uris = trackIds.map((id) => `spotify:track:${id}`);
-      await startPlayback({ uris, offset: { position: safeIndex } });
+      playlist = await getOrCreateNowPlayingPlaylist(trackIds);
+    } catch {
+      playlist = null;
     }
-    return {
-      playlistName: playlist.playlistName,
-      matchedCount: playlist.matchedCount,
-      requestedCount: trackIds.length,
-      matchedTrackIds: playlist.matchedTrackIds,
-    };
+
+    let lastError: Error | null = null;
+
+    if (playlist) {
+      try {
+        await startPlayback(
+          {
+            context_uri: `spotify:playlist:${playlist.playlistId}`,
+            offset: { position: safeIndex },
+          },
+          playOpts
+        );
+        return {
+          playlistName: playlist.playlistName,
+          matchedCount: playlist.matchedCount,
+          requestedCount: trackIds.length,
+          matchedTrackIds: playlist.matchedTrackIds,
+        };
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+
+    // URI list is more reliable on iOS when playlist context / Connect is flaky.
+    try {
+      await startPlayback({ uris, offset: { position: safeIndex } }, playOpts);
+      return {
+        playlistName: playlist?.playlistName ?? SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
+        matchedCount: trackIds.length,
+        requestedCount: trackIds.length,
+        matchedTrackIds: trackIds,
+      };
+    } catch (error) {
+      throw lastError ?? (error instanceof Error ? error : new Error(String(error)));
+    }
   };
 
   const getPlaybackState = async () => {
