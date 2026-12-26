@@ -7,7 +7,10 @@ import {
   type SpotifyPlaylistSummary,
   type SpotifySavedTrackItem,
 } from "../shared/spotifyLibraryAssembly.js";
-import { isNowPlayingPlaylistName, NOW_PLAYING_PLAYLIST_NAMES } from "../shared/playlistNames.js";
+import {
+  isMusicCuePlaybackPlaylist,
+  isNowPlayingPlaylistName,
+} from "../shared/playlistNames.js";
 import {
   getCachedArtistGenres,
   saveCachedArtistGenres,
@@ -764,6 +767,9 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
   };
 
   const addTracksToPlaylist = async (playlistId: string, trackIds: string[]): Promise<void> => {
+    if (trackIds.length === 0) {
+      return;
+    }
     const uris = trackIds.map((id) => `spotify:track:${id}`);
     for (let index = 0; index < uris.length; index += 100) {
       await spotifyFetch(`/playlists/${playlistId}/items`, {
@@ -797,16 +803,52 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     }
   };
 
+  const playlistItemCount = async (playlistId: string): Promise<number> => {
+    try {
+      const page = await spotifyFetch<{ total?: number; items?: unknown[] }>(
+        `/playlists/${playlistId}/items?limit=1&fields=total,items(uri)`
+      );
+      if (typeof page.total === "number") {
+        return page.total;
+      }
+      return page.items?.length ?? 0;
+    } catch {
+      return 0;
+    }
+  };
+
   const replacePlaylistTracks = async (playlistId: string, trackIds: string[]): Promise<void> => {
-    // PUT replaces the whole playlist in one shot (avoids slow clear+add on stale cues).
+    if (trackIds.length === 0) {
+      return;
+    }
     const uris = trackIds.map((id) => `spotify:track:${id}`);
-    const firstBatch = uris.slice(0, 100);
-    await spotifyFetch(`/playlists/${playlistId}/items`, {
-      method: "PUT",
-      body: JSON.stringify({ uris: firstBatch }),
-    });
-    if (uris.length > 100) {
-      await addTracksToPlaylist(playlistId, trackIds.slice(100));
+    let wrote = false;
+    try {
+      // PUT replaces the whole playlist in one shot.
+      await spotifyFetch(`/playlists/${playlistId}/items`, {
+        method: "PUT",
+        body: JSON.stringify({ uris: uris.slice(0, 100) }),
+      });
+      if (uris.length > 100) {
+        await addTracksToPlaylist(playlistId, trackIds.slice(100));
+      }
+      wrote = true;
+    } catch {
+      // PUT is flaky on some accounts — fall back to clear + POST.
+      wrote = false;
+    }
+
+    if (!wrote || (await playlistItemCount(playlistId)) === 0) {
+      try {
+        await clearPlaylistItems(playlistId);
+      } catch {
+        /* playlist may already be empty */
+      }
+      await addTracksToPlaylist(playlistId, trackIds);
+    }
+
+    if ((await playlistItemCount(playlistId)) === 0) {
+      throw new Error("Could not write tracks into the MusicCue playlist.");
     }
   };
 
@@ -817,26 +859,65 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     matchedTrackIds: trackIds,
   });
 
+  /** Prefer exact now-playing names, then any MusicCue* playlist the user owns (e.g. MusicCue_01). */
+  const findExistingNowPlayingPlaylist = async (
+    ownerId: string
+  ): Promise<SpotifyPlaylistSummary | null> => {
+    let next: string | null | undefined;
+    let renamedFallback: SpotifyPlaylistSummary | null = null;
+    // A few pages is enough and stays mobile-safe (avoids full-library scan).
+    for (let pageIndex = 0; pageIndex < 8; pageIndex += 1) {
+      const page = await fetchPlaylistsPage(next);
+      const owned = page.items.filter((playlist) => playlist.owner?.id === ownerId);
+      const exact = owned.find((playlist) => isNowPlayingPlaylistName(playlist.name));
+      if (exact) {
+        return exact;
+      }
+      if (!renamedFallback) {
+        renamedFallback =
+          owned.find((playlist) => isMusicCuePlaybackPlaylist(playlist.name)) ?? null;
+      }
+      next = page.next;
+      if (!next) {
+        break;
+      }
+    }
+    return renamedFallback;
+  };
+
+  const addTracksWithRetry = async (playlistId: string, trackIds: string[]): Promise<void> => {
+    let lastError: Error | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        if (attempt > 0) {
+          await sleep(400 * attempt);
+        }
+        await addTracksToPlaylist(playlistId, trackIds);
+        if ((await playlistItemCount(playlistId)) > 0) {
+          return;
+        }
+        lastError = new Error("Playlist write returned success but stayed empty.");
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
+      }
+    }
+    throw lastError ?? new Error("Could not add tracks to the MusicCue playlist.");
+  };
+
   const getOrCreateNowPlayingPlaylist = async (trackIds: string[]) => {
     const profile = await cacheProfileInSession();
     let playlistId = getCachedNowPlayingPlaylistId();
+    let playlistName = SPOTIFY_NOW_PLAYING_PLAYLIST_NAME;
     if (playlistId && !(await verifyPlaylistExists(playlistId))) {
       playlistId = undefined;
       cacheNowPlayingPlaylistId(undefined);
     }
     if (!playlistId) {
-      // Only scan the first playlist page — full-library scans often 502/timeout on mobile.
       try {
-        const page = await fetchPlaylistsPage();
-        for (const candidateName of NOW_PLAYING_PLAYLIST_NAMES) {
-          const existing = page.items.find(
-            (playlist) =>
-              playlist.name === candidateName && playlist.owner?.id === profile.id
-          );
-          if (existing) {
-            playlistId = existing.id;
-            break;
-          }
+        const existing = await findExistingNowPlayingPlaylist(profile.id);
+        if (existing) {
+          playlistId = existing.id;
+          playlistName = existing.name;
         }
       } catch {
         // Create below if lookup fails.
@@ -845,7 +926,7 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     if (playlistId) {
       await replacePlaylistTracks(playlistId, trackIds);
       cacheNowPlayingPlaylistId(playlistId);
-      return buildPlaylistResult(playlistId, SPOTIFY_NOW_PLAYING_PLAYLIST_NAME, trackIds);
+      return buildPlaylistResult(playlistId, playlistName, trackIds);
     }
     const created = await spotifyFetch<{ id: string; name: string }>("/me/playlists", {
       method: "POST",
@@ -855,7 +936,9 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
         description: "Created by Music Cue",
       }),
     });
-    await addTracksToPlaylist(created.id, trackIds);
+    // New playlists sometimes reject items for a beat after create.
+    await sleep(500);
+    await addTracksWithRetry(created.id, trackIds);
     cacheNowPlayingPlaylistId(created.id);
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
@@ -886,41 +969,33 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     const uris = trackIds.map((id) => `spotify:track:${id}`);
     const playOpts = { preferMobile };
 
-    // Overwrite the MusicCue playlist (best-effort). Don't block mobile play on this.
-    let playlist: ReturnType<typeof buildPlaylistResult> | null = null;
-    try {
-      playlist = await getOrCreateNowPlayingPlaylist(trackIds);
-    } catch {
-      playlist = null;
-    }
-
+    // Always populate/reuse the MusicCue playlist first (including renamed ones like MusicCue_01).
+    const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
     let lastError: Error | null = null;
 
-    if (playlist) {
-      try {
-        await startPlayback(
-          {
-            context_uri: `spotify:playlist:${playlist.playlistId}`,
-            offset: { position: safeIndex },
-          },
-          playOpts
-        );
-        return {
-          playlistName: playlist.playlistName,
-          matchedCount: playlist.matchedCount,
-          requestedCount: trackIds.length,
-          matchedTrackIds: playlist.matchedTrackIds,
-        };
-      } catch (error) {
-        lastError = error instanceof Error ? error : new Error(String(error));
-      }
+    try {
+      await startPlayback(
+        {
+          context_uri: `spotify:playlist:${playlist.playlistId}`,
+          offset: { position: safeIndex },
+        },
+        playOpts
+      );
+      return {
+        playlistName: playlist.playlistName,
+        matchedCount: playlist.matchedCount,
+        requestedCount: trackIds.length,
+        matchedTrackIds: playlist.matchedTrackIds,
+      };
+    } catch (error) {
+      lastError = error instanceof Error ? error : new Error(String(error));
     }
 
-    // URI list is more reliable on iOS when playlist context / Connect is flaky.
+    // URI list fallback when playlist context / Connect is flaky (common on iOS).
     try {
       await startPlayback({ uris, offset: { position: safeIndex } }, playOpts);
       return {
-        playlistName: playlist?.playlistName ?? SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
+        playlistName: playlist.playlistName,
         matchedCount: trackIds.length,
         requestedCount: trackIds.length,
         matchedTrackIds: trackIds,
