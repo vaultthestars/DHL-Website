@@ -1247,6 +1247,28 @@ var createSpotifyClient = (store) => {
     await addTracksToPlaylist(created.id, trackIds);
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
+  const createFreshCuePlaylist = async (trackIds) => {
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const name = `MusicCue Cue ${stamp}`;
+    const created = await spotifyFetch("/me/playlists", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        public: false,
+        description: "Created by Music Cue (fresh cue playlist)"
+      })
+    });
+    await sleep(350);
+    await addTracksWithRetry(created.id, trackIds);
+    const count = await playlistItemCount(created.id);
+    if (count === 0) {
+      throw new Error(
+        `Created playlist "${name}" but Spotify left it empty after adding ${trackIds.length} tracks.`
+      );
+    }
+    cacheNowPlayingPlaylistId(created.id);
+    return buildPlaylistResult(created.id, created.name, trackIds);
+  };
   const playCue = async (trackIds, startIndex = 0, opts) => {
     if (trackIds.length === 0) {
       throw new Error("No tracks to play.");
@@ -1268,12 +1290,12 @@ var createSpotifyClient = (store) => {
     const playOpts = { preferMobile };
     let playlist;
     try {
-      playlist = await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
+      playlist = preferMobile ? await createFreshCuePlaylist(spotifyIds) : await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          "Spotify's API hiccuped while updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
+          "Spotify's API hiccuped while creating/updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
         );
       }
       throw error;

@@ -989,6 +989,30 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
 
+  /** Diagnostic / mobile path: always mint a brand-new playlist and fill it. */
+  const createFreshCuePlaylist = async (trackIds: string[]) => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const name = `MusicCue Cue ${stamp}`;
+    const created = await spotifyFetch<{ id: string; name: string }>("/me/playlists", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        public: false,
+        description: "Created by Music Cue (fresh cue playlist)",
+      }),
+    });
+    await sleep(350);
+    await addTracksWithRetry(created.id, trackIds);
+    const count = await playlistItemCount(created.id);
+    if (count === 0) {
+      throw new Error(
+        `Created playlist "${name}" but Spotify left it empty after adding ${trackIds.length} tracks.`
+      );
+    }
+    cacheNowPlayingPlaylistId(created.id);
+    return buildPlaylistResult(created.id, created.name, trackIds);
+  };
+
   const playCue = async (
     trackIds: string[],
     startIndex = 0,
@@ -1016,15 +1040,17 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     const playOpts = { preferMobile };
 
     // Playlist write is pure Web API (Spotify app does not need to be open).
-    // Do this before device/playback work so a Connect failure can't strand an empty playlist mid-flow.
+    // Mobile: always create a fresh playlist so we can tell create+add apart from overwrite bugs.
     let playlist: ReturnType<typeof buildPlaylistResult>;
     try {
-      playlist = await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
+      playlist = preferMobile
+        ? await createFreshCuePlaylist(spotifyIds)
+        : await getOrCreateNowPlayingPlaylist(spotifyIds, opts?.playlistId);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          "Spotify's API hiccuped while updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
+          "Spotify's API hiccuped while creating/updating the MusicCue playlist (this is server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
         );
       }
       throw error;
