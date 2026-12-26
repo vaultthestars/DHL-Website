@@ -792,16 +792,17 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
 
-  const playCue = async (trackIds: string[]) => {
+  const playCue = async (trackIds: string[], startIndex = 0) => {
     if (trackIds.length === 0) {
       throw new Error("No tracks to play.");
     }
 
+    const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
     const uris = trackIds.map((id) => `spotify:track:${id}`);
 
     if (trackIds.length <= 100) {
       try {
-        await startPlayback({ uris });
+        await startPlayback({ uris, offset: { position: safeIndex } });
         return {
           playlistName: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
           matchedCount: trackIds.length,
@@ -820,7 +821,7 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
     await startPlayback({
       context_uri: `spotify:playlist:${playlist.playlistId}`,
-      offset: { position: 0 },
+      offset: { position: safeIndex },
     });
     return {
       playlistName: playlist.playlistName,
@@ -833,8 +834,14 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
   const getPlaybackState = async () => {
     try {
       const payload = await spotifyFetch<{
-        item: { id: string; name: string; artists: { name: string }[] } | null;
+        item: {
+          id: string;
+          name: string;
+          duration_ms?: number;
+          artists: { name: string }[];
+        } | null;
         progress_ms: number;
+        is_playing?: boolean;
         context: { uri: string } | null;
       }>("/me/player/currently-playing");
       if (!payload.item) {
@@ -847,6 +854,8 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
         playlistName: payload.context?.uri?.includes("playlist") ? SPOTIFY_NOW_PLAYING_PLAYLIST_NAME : "",
         persistentId: payload.item.id,
         playerPosition: payload.progress_ms ?? 0,
+        durationMs: payload.item.duration_ms ?? 0,
+        isPlaying: Boolean(payload.is_playing),
       };
     } catch {
       return null;

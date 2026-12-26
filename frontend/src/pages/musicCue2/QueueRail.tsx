@@ -6,6 +6,7 @@ type QueueRailProps = {
   drawing: boolean;
   activeIndex: number;
   activeProgress: number;
+  onSelectTrack?: (index: number) => void;
 };
 
 const MOBILE_MQ = "(max-width: 720px)";
@@ -25,6 +26,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   drawing,
   activeIndex,
   activeProgress,
+  onSelectTrack,
 }) => {
   const [visibleSongs, setVisibleSongs] = useState<MusicCue2Song[]>([]);
   const [exiting, setExiting] = useState(false);
@@ -185,12 +187,16 @@ export const QueueRail: React.FC<QueueRailProps> = ({
               const fill = isActive
                 ? Math.min(1, Math.max(0, activeProgress))
                 : 0;
+              const clickable = Boolean(onSelectTrack);
               return (
-                <div
+                <button
                   key={song.id}
+                  type="button"
                   className={`music-cue-2__queue-card music-cue-2__queue-card--track${
                     isActive ? " is-playing" : ""
-                  }`}
+                  }${clickable ? " is-clickable" : ""}`}
+                  onClick={() => onSelectTrack?.(index)}
+                  disabled={!clickable}
                 >
                   {isActive ? (
                     <div
@@ -207,7 +213,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                   <p className="music-cue-2__queue-duration">
                     {formatDuration(song.durationMs)}
                   </p>
-                </div>
+                </button>
               );
             })}
           </div>

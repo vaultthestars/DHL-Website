@@ -1087,14 +1087,15 @@ var createSpotifyClient = (store) => {
     await addTracksToPlaylist(created.id, trackIds);
     return buildPlaylistResult(created.id, created.name, trackIds);
   };
-  const playCue = async (trackIds) => {
+  const playCue = async (trackIds, startIndex = 0) => {
     if (trackIds.length === 0) {
       throw new Error("No tracks to play.");
     }
+    const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
     const uris = trackIds.map((id) => `spotify:track:${id}`);
     if (trackIds.length <= 100) {
       try {
-        await startPlayback({ uris });
+        await startPlayback({ uris, offset: { position: safeIndex } });
         return {
           playlistName: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
           matchedCount: trackIds.length,
@@ -1111,7 +1112,7 @@ var createSpotifyClient = (store) => {
     const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
     await startPlayback({
       context_uri: `spotify:playlist:${playlist.playlistId}`,
-      offset: { position: 0 }
+      offset: { position: safeIndex }
     });
     return {
       playlistName: playlist.playlistName,
@@ -1132,7 +1133,9 @@ var createSpotifyClient = (store) => {
         trackIndex: 0,
         playlistName: payload.context?.uri?.includes("playlist") ? SPOTIFY_NOW_PLAYING_PLAYLIST_NAME : "",
         persistentId: payload.item.id,
-        playerPosition: payload.progress_ms ?? 0
+        playerPosition: payload.progress_ms ?? 0,
+        durationMs: payload.item.duration_ms ?? 0,
+        isPlaying: Boolean(payload.is_playing)
       };
     } catch {
       return null;
@@ -1571,11 +1574,12 @@ var handleSpotifyRoute = async (route, req, res) => {
     if (route === "play-cue" && req.method === "POST") {
       const body = req.body;
       const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
+      const startIndex = typeof body?.startIndex === "number" && Number.isFinite(body.startIndex) ? body.startIndex : 0;
       if (trackIds.length === 0) {
         finish(400, { error: "trackIds array is required." });
         return;
       }
-      finish(200, await client.playCue(trackIds));
+      finish(200, await client.playCue(trackIds, startIndex));
       return;
     }
     if (route === "save-playlist" && req.method === "POST") {

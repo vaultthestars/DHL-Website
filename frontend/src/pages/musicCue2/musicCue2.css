@@ -266,6 +266,25 @@
   z-index: 1;
 }
 
+button.music-cue-2__queue-card--track {
+  appearance: none;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  cursor: default;
+}
+
+button.music-cue-2__queue-card--track.is-clickable {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+button.music-cue-2__queue-card--track.is-clickable:hover {
+  border-color: var(--mc2-line);
+  background: rgba(255, 255, 255, 0.06);
+}
+
 .music-cue-2__queue-card--header {
   flex: 0 0 auto;
   border-color: var(--mc2-line);

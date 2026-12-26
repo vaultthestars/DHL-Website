@@ -35,9 +35,13 @@ export type InteractionMode = "pan" | "draw";
 export type QueuePlayback = {
   songIds: string[];
   index: number;
-  /** performance.now() when the current track started. */
+  /** performance.now() when the current track started (adjusted for Spotify seek). */
   songStartedAt: number;
   autoFollow: boolean;
+  /** True when Spotify accepted play-cue — poll player for sync. */
+  spotifySync: boolean;
+  /** When false, freeze local progress (Spotify paused). */
+  isPlaying: boolean;
 };
 
 export type ClusterNode = {

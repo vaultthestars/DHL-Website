@@ -39,13 +39,41 @@ export const disconnectSpotify = (): Promise<{ ok: true }> =>
 
 /** Start Spotify playback for a drawn cue (requires an active Spotify device). */
 export const playSpotifyCue = (
-  trackIds: string[]
+  trackIds: string[],
+  startIndex = 0
 ): Promise<{ ok?: boolean; playlistUrl?: string | null }> =>
   fetchJson("/api/spotify/play-cue", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ trackIds }),
+    body: JSON.stringify({ trackIds, startIndex }),
   });
+
+export type SpotifyPlaybackState = {
+  persistentId: string;
+  title: string;
+  artist: string;
+  playerPosition: number;
+  durationMs: number;
+  isPlaying: boolean;
+};
+
+/** Live Spotify player state (track + progress). Returns null when nothing is playing. */
+export const getSpotifyPlaybackState = async (): Promise<SpotifyPlaybackState | null> => {
+  const payload = await fetchJson<Partial<SpotifyPlaybackState> & { title?: string }>(
+    "/api/spotify/playback-state"
+  );
+  if (!payload?.persistentId || !payload.title) {
+    return null;
+  }
+  return {
+    persistentId: payload.persistentId,
+    title: payload.title,
+    artist: payload.artist ?? "",
+    playerPosition: payload.playerPosition ?? 0,
+    durationMs: payload.durationMs ?? 0,
+    isPlaying: Boolean(payload.isPlaying),
+  };
+};
 
 const normalizeLibrary = (payload: LibraryPayload) => {
   const songs = (payload.songs ?? []).map((song) => ({

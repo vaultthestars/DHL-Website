@@ -8,6 +8,7 @@ import {
   buildInitialClusters,
   WORLD_CENTER,
 } from "./layout";
+import { applyQueuePlaybackAdvance } from "./cuePlaybackTracking";
 import { loadCachedSpotifyLibrary, saveCachedSpotifyLibrary } from "./libraryCache";
 import "./musicCue2.css";
 import { QueueRail } from "./QueueRail";
@@ -15,6 +16,7 @@ import { SongDotsCanvas } from "./SongDotsCanvas";
 import {
   connectSpotify,
   disconnectSpotify,
+  getSpotifyPlaybackState,
   getSpotifyStatus,
   loadMockSpotifyLibrary,
   loadSpotifyLibrary,
@@ -67,12 +69,18 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const viewModeRef = useRef<ViewMode>(viewMode);
   const clusterModeRef = useRef<ClusterMode>(clusterMode);
   const playbackRef = useRef<QueuePlayback | null>(null);
+  const queueSongIdsRef = useRef<string[]>(queueSongIds);
+  const spotifyTrackRef = useRef<{
+    persistentId: string | null;
+    cueIndex: number;
+  }>({ persistentId: null, cueIndex: -1 });
   const songByIdRef = useRef(new Map<string, MusicCue2Song>());
   const local = isLocalHost();
 
   viewModeRef.current = viewMode;
   clusterModeRef.current = clusterMode;
   playbackRef.current = playback;
+  queueSongIdsRef.current = queueSongIds;
 
   // 3D starts on a Fibonacci sphere (artist stays put; playlist then force-sims).
   const useFibonacciLayout = viewMode === "3d";
@@ -350,34 +358,51 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     [queueSongIds, songById]
   );
 
+  const beginPlayback = useCallback(
+    (ids: string[], index: number, spotifySync: boolean) => {
+      const safeIndex = Math.max(0, Math.min(index, ids.length - 1));
+      const next: QueuePlayback = {
+        songIds: ids,
+        index: safeIndex,
+        songStartedAt: performance.now(),
+        autoFollow: true,
+        spotifySync,
+        isPlaying: true,
+      };
+      spotifyTrackRef.current = {
+        persistentId: ids[safeIndex] ?? null,
+        cueIndex: safeIndex,
+      };
+      setPlayback(next);
+      setPlaybackProgress(0);
+      setMessage(
+        spotifySync
+          ? `Playing queue · ${ids.length} tracks`
+          : `Visual playback · ${ids.length} tracks`
+      );
+    },
+    []
+  );
+
   const handlePlayQueue = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], startIndex = 0) => {
       if (!ids.length) {
         return;
       }
-      const startMock = () => {
-        setPlayback({
-          songIds: ids,
-          index: 0,
-          songStartedAt: performance.now(),
-          autoFollow: true,
-        });
-        setPlaybackProgress(0);
-        setMessage(`Playing queue · ${ids.length} tracks`);
-      };
+      const safeIndex = Math.max(0, Math.min(startIndex, ids.length - 1));
 
       if (!status?.connected) {
-        startMock();
+        beginPlayback(ids, safeIndex, false);
         return;
       }
 
       setMessage(`Starting playback · ${ids.length} tracks…`);
       try {
-        await playSpotifyCue(ids);
-        startMock();
+        await playSpotifyCue(ids, safeIndex);
+        beginPlayback(ids, safeIndex, true);
       } catch (error) {
         // Still run the visual mock so the cue is playable offline / without a device.
-        startMock();
+        beginPlayback(ids, safeIndex, false);
         setMessage(
           error instanceof Error
             ? `${error.message} · visual playback`
@@ -385,7 +410,18 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         );
       }
     },
-    [status?.connected]
+    [beginPlayback, status?.connected]
+  );
+
+  const handleSelectQueueTrack = useCallback(
+    (index: number) => {
+      const ids = queueSongIdsRef.current;
+      if (!ids.length || index < 0 || index >= ids.length) {
+        return;
+      }
+      void handlePlayQueue(ids, index);
+    },
+    [handlePlayQueue]
   );
 
   // Starting a new draw clears the queue — stop any running playback too.
@@ -393,10 +429,116 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     if (queueSongIds.length === 0 && playback) {
       setPlayback(null);
       setPlaybackProgress(0);
+      spotifyTrackRef.current = { persistentId: null, cueIndex: -1 };
     }
   }, [queueSongIds.length, playback]);
 
-  // Advance mock / visual playback using each track's durationMs.
+  // Poll Spotify for track skips / seeks / pause while sync is active.
+  useEffect(() => {
+    if (!playback?.spotifySync) {
+      return undefined;
+    }
+
+    let cancelled = false;
+
+    const poll = async () => {
+      try {
+        const state = await getSpotifyPlaybackState();
+        if (cancelled) {
+          return;
+        }
+        const current = playbackRef.current;
+        if (!current?.spotifySync) {
+          return;
+        }
+        if (!state?.persistentId) {
+          return;
+        }
+
+        const tracking = spotifyTrackRef.current;
+        if (state.persistentId !== tracking.persistentId) {
+          const result = applyQueuePlaybackAdvance(
+            queueSongIdsRef.current,
+            (id) => songByIdRef.current.has(id),
+            state.persistentId,
+            tracking.persistentId,
+            tracking.cueIndex
+          );
+
+          if (result.nextIds !== queueSongIdsRef.current) {
+            const idsChanged =
+              result.nextIds.length !== queueSongIdsRef.current.length ||
+              result.nextIds.some((id, i) => id !== queueSongIdsRef.current[i]);
+            if (idsChanged) {
+              setQueueSongIds(result.nextIds);
+            }
+          }
+
+          const duration = Math.max(
+            1200,
+            state.durationMs ||
+              songByIdRef.current.get(state.persistentId)?.durationMs ||
+              30000
+          );
+          const progressMs = Math.max(0, state.playerPosition || 0);
+          const next: QueuePlayback = {
+            ...current,
+            songIds: result.nextIds,
+            index: Math.max(0, result.cueIndex),
+            songStartedAt: performance.now() - progressMs,
+            isPlaying: state.isPlaying,
+          };
+          spotifyTrackRef.current = {
+            persistentId: state.persistentId,
+            cueIndex: result.cueIndex,
+          };
+          playbackRef.current = next;
+          setPlayback(next);
+          setPlaybackProgress(Math.min(0.999, progressMs / duration));
+          if (result.message) {
+            setMessage(result.message);
+          }
+          return;
+        }
+
+        // Same track — sync seek / pause.
+        const duration = Math.max(
+          1200,
+          state.durationMs ||
+            songByIdRef.current.get(state.persistentId)?.durationMs ||
+            30000
+        );
+        const progressMs = Math.max(0, state.playerPosition || 0);
+        const nextStartedAt = performance.now() - progressMs;
+        const playingChanged = current.isPlaying !== state.isPlaying;
+        const seekDelta = Math.abs(nextStartedAt - current.songStartedAt);
+        if (playingChanged || seekDelta > 900) {
+          const next: QueuePlayback = {
+            ...current,
+            songStartedAt: nextStartedAt,
+            isPlaying: state.isPlaying,
+          };
+          playbackRef.current = next;
+          setPlayback(next);
+          setPlaybackProgress(Math.min(0.999, progressMs / duration));
+        }
+      } catch {
+        // Ignore transient Spotify poll failures.
+      }
+    };
+
+    void poll();
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, 2000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [playback?.spotifySync, playback?.songIds]);
+
+  // Advance visual playback using each track's durationMs (paused when Spotify pauses).
   useEffect(() => {
     if (!playback) {
       return undefined;
@@ -407,15 +549,29 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       if (!current) {
         return;
       }
+      if (!current.isPlaying) {
+        raf = requestAnimationFrame(loop);
+        return;
+      }
       const song = songByIdRef.current.get(current.songIds[current.index]);
       const duration = Math.max(1200, song?.durationMs || 30000);
       const t = (now - current.songStartedAt) / duration;
       if (t >= 1) {
+        // Spotify sync waits for the player; mock advances locally.
+        if (current.spotifySync) {
+          setPlaybackProgress(0.999);
+          raf = requestAnimationFrame(loop);
+          return;
+        }
         if (current.index + 1 < current.songIds.length) {
           const next = {
             ...current,
             index: current.index + 1,
             songStartedAt: now,
+          };
+          spotifyTrackRef.current = {
+            persistentId: next.songIds[next.index] ?? null,
+            cueIndex: next.index,
           };
           playbackRef.current = next;
           setPlayback(next);
@@ -424,6 +580,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           playbackRef.current = null;
           setPlayback(null);
           setPlaybackProgress(0);
+          spotifyTrackRef.current = { persistentId: null, cueIndex: -1 };
           setMessage("Queue finished.");
           return;
         }
@@ -434,7 +591,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [playback?.songIds, playback?.index, playback?.songStartedAt]);
+  }, [playback?.songIds, playback?.index, playback?.songStartedAt, playback?.isPlaying]);
 
   const connected = Boolean(status?.connected);
 
@@ -632,6 +789,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           drawing={drawingQueue}
           activeIndex={playback?.index ?? -1}
           activeProgress={playback ? playbackProgress : -1}
+          onSelectTrack={handleSelectQueueTrack}
         />
 
         {songs.length === 0 ? (
