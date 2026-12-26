@@ -23,6 +23,13 @@ export function songClusterIds(
     const artist = song.artist.trim() || "Unknown Artist";
     return [artist];
   }
+  if (mode === "genre") {
+    const genre = song.genre.trim();
+    if (!genre || genre.toLowerCase() === "unknown") {
+      return ["Unknown Genre"];
+    }
+    return [genre];
+  }
   return song.playlists.length ? [...song.playlists] : ["__unlisted__"];
 }
 
@@ -36,6 +43,9 @@ function clusterLabel(
       return "Unlisted";
     }
     return stats?.playlistNames?.[clusterId] ?? clusterId;
+  }
+  if (mode === "genre" && clusterId === "Unknown Genre") {
+    return "Unknown Genre";
   }
   return clusterId;
 }

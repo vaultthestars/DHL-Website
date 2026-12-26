@@ -24,7 +24,7 @@ export type MusicCue2ConnectionStatus = {
   displayName?: string | null;
 };
 
-export type ClusterMode = "artist" | "playlist";
+export type ClusterMode = "artist" | "playlist" | "genre";
 export type ViewMode = "2d" | "3d";
 /** Overlay cluster↔cluster lines. */
 export type LineMode = "off" | "on";

@@ -279,6 +279,11 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
     midY: number;
     scale2d: number;
     scale3d: number;
+    /** 3D two-finger orbit baseline. */
+    startMidX: number;
+    startMidY: number;
+    yaw: number;
+    pitch: number;
   } | null>(null);
   const cursorScreenRef = useRef<{ x: number; y: number } | null>(null);
   const brushRef = useRef({
@@ -1538,12 +1543,18 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             orbitingRef.current = false;
             const pts = Array.from(pointersRef.current.values());
             const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            const midX = (pts[0].x + pts[1].x) * 0.5;
+            const midY = (pts[0].y + pts[1].y) * 0.5;
             pinchRef.current = {
               dist: Math.max(1, dist),
-              midX: (pts[0].x + pts[1].x) * 0.5,
-              midY: (pts[0].y + pts[1].y) * 0.5,
+              midX,
+              midY,
               scale2d: view2dRef.current.scale,
               scale3d: view3dRef.current.scale,
+              startMidX: midX,
+              startMidY: midY,
+              yaw: view3dRef.current.yaw,
+              pitch: view3dRef.current.pitch,
             };
             needsDrawRef.current = true;
             return;
@@ -1626,7 +1637,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           }
           updateOverlayCursor(localX, localY);
 
-          // Pinch zoom + two-finger pan.
+          // Pinch zoom + two-finger pan (2D) / pinch zoom + orbit (3D).
           if (pinchRef.current && pointersRef.current.size >= 2) {
             const pts = Array.from(pointersRef.current.values());
             const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -1642,13 +1653,31 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               view2dRef.current.cy -=
                 ((midY - pinch.midY) * view2dRef.current.scale) / halfMin;
             } else {
-              view3dRef.current.scale = Math.max(0.02, pinch.scale3d * ratio);
+              const dx = midX - pinch.startMidX;
+              const dy = midY - pinch.startMidY;
+              if (Math.hypot(dx, dy) > 4 || Math.abs(ratio - 1) > 0.02) {
+                movedRef.current = true;
+                if (playbackRef.current?.autoFollow) {
+                  onBreakAutoFollowRef.current();
+                }
+              }
+              view3dRef.current.yaw = pinch.yaw - dx * 0.008;
+              view3dRef.current.pitch = Math.max(
+                -1.05,
+                Math.min(1.05, pinch.pitch - dy * 0.008)
+              );
+              // Keep pinch zoom relative to gesture start (same baseline as orbit).
+              view3dRef.current.scale = Math.max(
+                0.02,
+                pinch.scale3d * (dist / Math.max(1, pinch.dist))
+              );
             }
             pinch.midX = midX;
             pinch.midY = midY;
-            pinch.dist = Math.max(1, dist);
-            pinch.scale2d = view2dRef.current.scale;
-            pinch.scale3d = view3dRef.current.scale;
+            if (viewModeRef.current === "2d") {
+              pinch.dist = Math.max(1, dist);
+              pinch.scale2d = view2dRef.current.scale;
+            }
             movedRef.current = true;
             needsDrawRef.current = true;
             return;

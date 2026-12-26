@@ -11,6 +11,14 @@ import {
 import { applyQueuePlaybackAdvance } from "./cuePlaybackTracking";
 import { loadCachedSpotifyLibrary, saveCachedSpotifyLibrary } from "./libraryCache";
 import "./musicCue2.css";
+import {
+  clearArtistGenreCache,
+  fetchArtistGenreFromMusicBrainz,
+  loadArtistGenreCache,
+  normalizeArtistKey,
+  saveArtistGenreCache,
+  songNeedsGenreLookup,
+} from "./musicBrainzGenres";
 import { QueueRail } from "./QueueRail";
 import { SongDotsCanvas } from "./SongDotsCanvas";
 import {
@@ -82,7 +90,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   playbackRef.current = playback;
   queueSongIdsRef.current = queueSongIds;
 
-  // 3D starts on a Fibonacci sphere (artist stays put; playlist then force-sims).
+  // 3D starts on a Fibonacci sphere (artist stays put; playlist/genre then force-sims).
   const useFibonacciLayout = viewMode === "3d";
   const forceSimEnabled = !(viewMode === "3d" && clusterMode === "artist");
 
@@ -238,9 +246,9 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   useEffect(() => {
     const layoutKind = useFibonacciLayout
       ? "fibonacci-sphere"
-      : clusterMode === "artist"
-        ? "disc"
-        : "ring";
+      : clusterMode === "playlist"
+        ? "ring"
+        : "disc";
     const next = buildInitialClusters(
       songs,
       clusterMode,
@@ -251,6 +259,103 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     clustersRef.current = next;
     setClusters(next);
   }, [clusterMode, songs, stats, useFibonacciLayout]);
+
+  // Genre view: slowly resolve missing artist genres via MusicBrainz (1 req/artist, cached).
+  useEffect(() => {
+    if (clusterMode !== "genre" || songs.length === 0) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    const cache = loadArtistGenreCache();
+
+    // Apply cached genres immediately.
+    setSongs((prev) => {
+      let changed = false;
+      const next = prev.map((song) => {
+        if (!songNeedsGenreLookup(song.genre)) {
+          return song;
+        }
+        const key = normalizeArtistKey(song.artist);
+        const hit = cache[key];
+        if (!hit?.genre) {
+          return song;
+        }
+        changed = true;
+        return { ...song, genre: hit.genre };
+      });
+      return changed ? next : prev;
+    });
+
+    const pendingArtists: string[] = [];
+    const seen = new Set<string>();
+    for (const song of songs) {
+      if (!songNeedsGenreLookup(song.genre)) {
+        continue;
+      }
+      const key = normalizeArtistKey(song.artist);
+      if (!key || seen.has(key) || cache[key]) {
+        continue;
+      }
+      seen.add(key);
+      pendingArtists.push(song.artist.trim() || key);
+    }
+
+    if (pendingArtists.length === 0) {
+      return undefined;
+    }
+
+    setMessage(
+      `Looking up genres · 0/${pendingArtists.length} artists (MusicBrainz)…`
+    );
+
+    (async () => {
+      let done = 0;
+      for (const artist of pendingArtists) {
+        if (cancelled) {
+          return;
+        }
+        const key = normalizeArtistKey(artist);
+        const entry = await fetchArtistGenreFromMusicBrainz(artist);
+        if (cancelled) {
+          return;
+        }
+        cache[key] = entry;
+        saveArtistGenreCache(cache);
+        done += 1;
+
+        if (entry.genre) {
+          setSongs((prev) => {
+            let changed = false;
+            const next = prev.map((song) => {
+              if (normalizeArtistKey(song.artist) !== key) {
+                return song;
+              }
+              if (!songNeedsGenreLookup(song.genre)) {
+                return song;
+              }
+              changed = true;
+              return { ...song, genre: entry.genre };
+            });
+            return changed ? next : prev;
+          });
+        }
+
+        setMessage(
+          `Looking up genres · ${done}/${pendingArtists.length} artists (MusicBrainz)…`
+        );
+      }
+      if (!cancelled) {
+        setMessage(
+          `Genre clusters ready · ${pendingArtists.length} artist lookups cached`
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [clusterMode, songs.length]);
 
   // Continuous cluster force sim — skipped for 3D artist Fibonacci layout.
   useEffect(() => {
@@ -326,6 +431,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const handleDisconnect = async () => {
     try {
       await disconnectSpotify();
+      clearArtistGenreCache();
       setStatus((prev) =>
         prev ? { ...prev, connected: false, displayName: null } : prev
       );
@@ -664,6 +770,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
               [
                 { id: "artist", label: "Artist" },
                 { id: "playlist", label: "Playlist" },
+                { id: "genre", label: "Genre" },
               ] as const
             ).map((option) => (
               <button
@@ -795,8 +902,8 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         {songs.length === 0 ? (
           <div className="music-cue-2__empty">
             <p>
-              Every track appears as a point inside artist or playlist clusters. Drag
-              rings in 2D; orbit a Fibonacci sphere in 3D.
+              Every track appears as a point inside artist, playlist, or genre
+              clusters. Drag rings in 2D; orbit a Fibonacci sphere in 3D.
             </p>
           </div>
         ) : null}
@@ -824,9 +931,9 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
                   ? clusterMode === "artist"
                     ? " · fibonacci sphere"
                     : " · fibonacci → sim"
-                  : clusterMode === "artist"
-                    ? " · disc"
-                    : " · drag clusters"
+                  : clusterMode === "playlist"
+                    ? " · drag clusters"
+                    : " · disc"
               }${
                 queueSongIds.length
                   ? ` · queue ${queueSongIds.length}`

@@ -38,7 +38,7 @@ type MediaMode = "image" | "video" | "map";
 type VideoPhase = "idle" | "main" | "bumper" | "done";
 type HourMode = "12h" | "24h";
 
-const RIV_SRC = "/fd_graphic_generator.riv?v=8";
+const RIV_SRC = "/fd_graphic_generator.riv?v=9";
 const ARTBOARD = "Artboard 1";
 const STATE_MACHINE = "State Machine 1";
 const VIDEO_MODE_BOOL = "video_mode_db_bool";
@@ -47,6 +47,8 @@ const INTRO_TRIGGER = "intro_db_trig";
 const OUTRO_TRIGGER = "outro_db_trig";
 const WHO_WAS_IT_PATH = "who_was_it_db_str";
 const WHO_WAS_IT_DEFAULT = "ICE";
+const FULL_CUSTOM_BOOL_PATH = "full_custom_db_bool";
+const FULL_CUSTOM_STR_PATH = "full_custom_db_str";
 const LANGUAGE_PATH = "language_db_enum";
 const END_BUMPER_SRC = "/endbumper.mp4";
 const OUTRO_LEAD_SECONDS = 0.5;
@@ -145,6 +147,7 @@ const SYNC_BOOL_PATHS = [
   "am_db_bool",
   "video_mode_db_bool",
   "preview_db_bool",
+  FULL_CUSTOM_BOOL_PATH,
 ] as const;
 
 const SCALE_MIN = 10;
@@ -612,6 +615,46 @@ function setWhoWasItString(
   }
 }
 
+function resolveFullCustomValue(
+  enabled: boolean,
+  language: GraphicLanguage,
+  englishCustom: string,
+  spanishCustom: string,
+  portugueseCustom: string
+): string {
+  if (!enabled) {
+    return "";
+  }
+  // Preserve trailing/leading spaces — they matter for layout in the graphic.
+  const raw =
+    language === "SPANISH"
+      ? spanishCustom
+      : language === "PORTUGUESE"
+        ? portugueseCustom
+        : englishCustom;
+  return raw.toUpperCase();
+}
+
+function setFullCustomBool(
+  viewModelInstance: ViewModelInstance | null | undefined,
+  value: boolean
+): void {
+  const prop = viewModelInstance?.boolean(FULL_CUSTOM_BOOL_PATH);
+  if (prop && prop.value !== value) {
+    prop.value = value;
+  }
+}
+
+function setFullCustomString(
+  viewModelInstance: ViewModelInstance | null | undefined,
+  value: string
+): void {
+  const prop = viewModelInstance?.string(FULL_CUSTOM_STR_PATH);
+  if (prop && prop.value !== value) {
+    prop.value = value;
+  }
+}
+
 function setLanguageEnum(
   viewModelInstance: ViewModelInstance | null | undefined,
   language: GraphicLanguage
@@ -666,7 +709,7 @@ function applyClockForLanguage(
   }
 }
 
-/** Copy shared fields; language / who-was-it / PT 24h clock are applied per target. */
+/** Copy shared fields; language / who-was-it / full-custom / PT 24h clock are applied per target. */
 function syncViewModelToLanguage(
   source: ViewModelInstance,
   target: ViewModelInstance,
@@ -674,7 +717,11 @@ function syncViewModelToLanguage(
   whoWasItMode: WhoWasItMode,
   whoWasItEnglish: string,
   whoWasItSpanish: string,
-  whoWasItPortuguese: string
+  whoWasItPortuguese: string,
+  fullCustomEnabled: boolean,
+  fullCustomEnglish: string,
+  fullCustomSpanish: string,
+  fullCustomPortuguese: string
 ): void {
   const clock = readCanonicalClock12(source, "ENGLISH");
   for (const path of SYNC_NUMBER_PATHS) {
@@ -715,6 +762,17 @@ function syncViewModelToLanguage(
       whoWasItEnglish,
       whoWasItSpanish,
       whoWasItPortuguese
+    )
+  );
+  setFullCustomBool(target, fullCustomEnabled);
+  setFullCustomString(
+    target,
+    resolveFullCustomValue(
+      fullCustomEnabled,
+      targetLanguage,
+      fullCustomEnglish,
+      fullCustomSpanish,
+      fullCustomPortuguese
     )
   );
   applyClockForLanguage(target, targetLanguage, clock);
@@ -2362,6 +2420,10 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
   const [whoWasItEnglish, setWhoWasItEnglish] = useState("");
   const [whoWasItSpanish, setWhoWasItSpanish] = useState("");
   const [whoWasItPortuguese, setWhoWasItPortuguese] = useState("");
+  const [fullCustomEnabled, setFullCustomEnabled] = useState(false);
+  const [fullCustomEnglish, setFullCustomEnglish] = useState("");
+  const [fullCustomSpanish, setFullCustomSpanish] = useState("");
+  const [fullCustomPortuguese, setFullCustomPortuguese] = useState("");
   const [mediaMode, setMediaMode] = useState<MediaMode>("image");
   const [mapFraming, setMapFraming] = useState(false);
   const [locationDraft, setLocationDraft] = useState("");
@@ -2517,6 +2579,63 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     whoWasItPortuguese,
   ]);
 
+  // Keep full_custom_db_bool / full_custom_db_str in sync with EN/ES/PT copy.
+  useEffect(() => {
+    const master = masterRef.current?.viewModelInstance;
+    if (!master) {
+      return;
+    }
+    const masterLang =
+      langMode === "all" ? "ENGLISH" : langModeToLanguage(langMode);
+    setFullCustomBool(master, fullCustomEnabled);
+    setFullCustomString(
+      master,
+      resolveFullCustomValue(
+        fullCustomEnabled,
+        masterLang,
+        fullCustomEnglish,
+        fullCustomSpanish,
+        fullCustomPortuguese
+      )
+    );
+    if (langMode === "all") {
+      setFullCustomBool(secondaryRef.current?.viewModelInstance, fullCustomEnabled);
+      setFullCustomString(
+        secondaryRef.current?.viewModelInstance,
+        resolveFullCustomValue(
+          fullCustomEnabled,
+          "SPANISH",
+          fullCustomEnglish,
+          fullCustomSpanish,
+          fullCustomPortuguese
+        )
+      );
+      setFullCustomBool(
+        portuguesePaneRef.current?.viewModelInstance,
+        fullCustomEnabled
+      );
+      setFullCustomString(
+        portuguesePaneRef.current?.viewModelInstance,
+        resolveFullCustomValue(
+          fullCustomEnabled,
+          "PORTUGUESE",
+          fullCustomEnglish,
+          fullCustomSpanish,
+          fullCustomPortuguese
+        )
+      );
+    }
+  }, [
+    langMode,
+    masterTick,
+    secondaryTick,
+    portugueseTick,
+    fullCustomEnabled,
+    fullCustomEnglish,
+    fullCustomSpanish,
+    fullCustomPortuguese,
+  ]);
+
   // Entering All view: fire intro on the language panes that just appeared.
   useEffect(() => {
     const prev = prevLangModeRef.current;
@@ -2571,7 +2690,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         whoWasItMode,
         whoWasItEnglish,
         whoWasItSpanish,
-        whoWasItPortuguese
+        whoWasItPortuguese,
+        fullCustomEnabled,
+        fullCustomEnglish,
+        fullCustomSpanish,
+        fullCustomPortuguese
       );
       syncViewModelToLanguage(
         master,
@@ -2580,7 +2703,11 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         whoWasItMode,
         whoWasItEnglish,
         whoWasItSpanish,
-        whoWasItPortuguese
+        whoWasItPortuguese,
+        fullCustomEnabled,
+        fullCustomEnglish,
+        fullCustomSpanish,
+        fullCustomPortuguese
       );
       raf = requestAnimationFrame(loop);
     };
@@ -2595,6 +2722,10 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
     whoWasItEnglish,
     whoWasItSpanish,
     whoWasItPortuguese,
+    fullCustomEnabled,
+    fullCustomEnglish,
+    fullCustomSpanish,
+    fullCustomPortuguese,
   ]);
 
   useEffect(() => {
@@ -3270,6 +3401,17 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           whoWasItPortuguese
         )
       );
+      setFullCustomBool(masterVmi, fullCustomEnabled);
+      setFullCustomString(
+        masterVmi,
+        resolveFullCustomValue(
+          fullCustomEnabled,
+          language,
+          fullCustomEnglish,
+          fullCustomSpanish,
+          fullCustomPortuguese
+        )
+      );
       await waitFrames(3);
       captures.push(await captureCanvas(canvas, language));
     }
@@ -3284,6 +3426,17 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
         whoWasItEnglish,
         whoWasItSpanish,
         whoWasItPortuguese
+      )
+    );
+    setFullCustomBool(masterVmi, fullCustomEnabled);
+    setFullCustomString(
+      masterVmi,
+      resolveFullCustomValue(
+        fullCustomEnabled,
+        restoreLanguage,
+        fullCustomEnglish,
+        fullCustomSpanish,
+        fullCustomPortuguese
       )
     );
 
@@ -3389,6 +3542,17 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           whoWasItEnglish,
           whoWasItSpanish,
           whoWasItPortuguese
+        )
+      );
+      setFullCustomBool(masterVmi, fullCustomEnabled);
+      setFullCustomString(
+        masterVmi,
+        resolveFullCustomValue(
+          fullCustomEnabled,
+          language,
+          fullCustomEnglish,
+          fullCustomSpanish,
+          fullCustomPortuguese
         )
       );
       setPreviewBool(masterVmi, false);
@@ -3746,6 +3910,17 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
           whoWasItEnglish,
           whoWasItSpanish,
           whoWasItPortuguese
+        )
+      );
+      setFullCustomBool(masterVmi, fullCustomEnabled);
+      setFullCustomString(
+        masterVmi,
+        resolveFullCustomValue(
+          fullCustomEnabled,
+          restoreLanguage,
+          fullCustomEnglish,
+          fullCustomSpanish,
+          fullCustomPortuguese
         )
       );
       setVideoPhase("done");
@@ -4163,57 +4338,111 @@ const GraphicsGeneratorPage = ({ setPage }: { setPage: pagesetter }) => {
             <label className="graphics-gen__field graphics-gen__field--checkbox">
               <input
                 type="checkbox"
-                checked={whoWasItMode === "custom"}
-                onChange={(event) =>
-                  setWhoWasItMode(event.target.checked ? "custom" : "ice")
-                }
+                checked={fullCustomEnabled}
+                onChange={(event) => setFullCustomEnabled(event.target.checked)}
               />
-              <span>Custom agency text (default is ICE)</span>
+              <span>Full custom text</span>
             </label>
-            {whoWasItMode === "custom" ? (
+            {fullCustomEnabled ? (
               <>
                 <label className="graphics-gen__field">
-                  <span>Who was it (English)</span>
+                  <span>Full custom text (English)</span>
                   <input
                     type="text"
                     className="graphics-gen__field-input--caps"
                     autoCapitalize="characters"
-                    placeholder="ICE AND POLICE"
-                    value={whoWasItEnglish}
+                    placeholder="CUSTOM HEADLINE"
+                    value={fullCustomEnglish}
                     onChange={(event) =>
-                      setWhoWasItEnglish(event.target.value.toUpperCase())
+                      setFullCustomEnglish(event.target.value.toUpperCase())
                     }
                   />
                 </label>
                 <label className="graphics-gen__field">
-                  <span>Who was it (Spanish)</span>
+                  <span>Full custom text (Spanish)</span>
                   <input
                     type="text"
                     className="graphics-gen__field-input--caps"
                     autoCapitalize="characters"
-                    placeholder="ICE Y LA POLICÍA"
-                    value={whoWasItSpanish}
+                    placeholder="TITULAR PERSONALIZADO"
+                    value={fullCustomSpanish}
                     onChange={(event) =>
-                      setWhoWasItSpanish(event.target.value.toUpperCase())
+                      setFullCustomSpanish(event.target.value.toUpperCase())
                     }
                   />
                 </label>
                 <label className="graphics-gen__field">
-                  <span>Who was it (Portuguese)</span>
+                  <span>Full custom text (Portuguese)</span>
                   <input
                     type="text"
                     className="graphics-gen__field-input--caps"
                     autoCapitalize="characters"
-                    placeholder="ICE E A POLÍCIA"
-                    value={whoWasItPortuguese}
+                    placeholder="TÍTULO PERSONALIZADO"
+                    value={fullCustomPortuguese}
                     onChange={(event) =>
-                      setWhoWasItPortuguese(event.target.value.toUpperCase())
+                      setFullCustomPortuguese(event.target.value.toUpperCase())
                     }
                   />
                 </label>
               </>
-            ) : null}
-            <BoundDetainedField viewModelInstance={controlVmi} />
+            ) : (
+              <>
+                <label className="graphics-gen__field graphics-gen__field--checkbox">
+                  <input
+                    type="checkbox"
+                    checked={whoWasItMode === "custom"}
+                    onChange={(event) =>
+                      setWhoWasItMode(event.target.checked ? "custom" : "ice")
+                    }
+                  />
+                  <span>Custom agency text (default is ICE)</span>
+                </label>
+                {whoWasItMode === "custom" ? (
+                  <>
+                    <label className="graphics-gen__field">
+                      <span>Who was it (English)</span>
+                      <input
+                        type="text"
+                        className="graphics-gen__field-input--caps"
+                        autoCapitalize="characters"
+                        placeholder="ICE AND POLICE"
+                        value={whoWasItEnglish}
+                        onChange={(event) =>
+                          setWhoWasItEnglish(event.target.value.toUpperCase())
+                        }
+                      />
+                    </label>
+                    <label className="graphics-gen__field">
+                      <span>Who was it (Spanish)</span>
+                      <input
+                        type="text"
+                        className="graphics-gen__field-input--caps"
+                        autoCapitalize="characters"
+                        placeholder="ICE Y LA POLICÍA"
+                        value={whoWasItSpanish}
+                        onChange={(event) =>
+                          setWhoWasItSpanish(event.target.value.toUpperCase())
+                        }
+                      />
+                    </label>
+                    <label className="graphics-gen__field">
+                      <span>Who was it (Portuguese)</span>
+                      <input
+                        type="text"
+                        className="graphics-gen__field-input--caps"
+                        autoCapitalize="characters"
+                        placeholder="ICE E A POLÍCIA"
+                        value={whoWasItPortuguese}
+                        onChange={(event) =>
+                          setWhoWasItPortuguese(event.target.value.toUpperCase())
+                        }
+                      />
+                    </label>
+                  </>
+                ) : null}
+                <BoundDetainedField viewModelInstance={controlVmi} />
+              </>
+            )}
           </section>
 
           <section className="graphics-gen__section">
