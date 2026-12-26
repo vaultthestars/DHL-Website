@@ -1084,11 +1084,27 @@ var createSpotifyClient = (store) => {
       return;
     }
     const uris = trackIds.map((id) => toSpotifyTrackUri(id));
-    for (let index = 0; index < uris.length; index += 100) {
-      await spotifyFetch(`/playlists/${playlistId}/items`, {
-        method: "POST",
-        body: JSON.stringify({ uris: uris.slice(index, index + 100) })
-      });
+    const batchSize = 50;
+    for (let index = 0; index < uris.length; index += batchSize) {
+      if (index > 0) {
+        await sleep(200);
+      }
+      const batch = uris.slice(index, index + batchSize);
+      try {
+        await spotifyFetch(`/playlists/${playlistId}/items`, {
+          method: "POST",
+          body: JSON.stringify({ uris: batch })
+        });
+      } catch (itemsError) {
+        try {
+          await spotifyFetch(`/playlists/${playlistId}/tracks`, {
+            method: "POST",
+            body: JSON.stringify({ uris: batch })
+          });
+        } catch {
+          throw itemsError;
+        }
+      }
     }
   };
   const clearPlaylistItems = async (playlistId) => {
@@ -1263,16 +1279,31 @@ var createSpotifyClient = (store) => {
         description: "Created by Music Cue (fresh cue playlist)"
       })
     });
-    await sleep(350);
-    await addTracksWithRetry(created.id, trackIds);
-    const count = await playlistItemCount(created.id);
+    if (!created?.id) {
+      throw new Error("Spotify created a playlist but returned no id.");
+    }
+    await sleep(1e3);
+    let fillError = null;
+    try {
+      await replacePlaylistTracks(created.id, trackIds);
+    } catch (error) {
+      fillError = error instanceof Error ? error : new Error(String(error));
+      try {
+        await addTracksWithRetry(created.id, trackIds);
+        fillError = null;
+      } catch (retryError) {
+        fillError = retryError instanceof Error ? retryError : new Error(String(retryError));
+      }
+    }
+    const count = await playlistItemCount(created.id).catch(() => 0);
     if (count === 0) {
+      const detail = fillError?.message ?? "no error detail";
       throw new Error(
-        `Created playlist "${name}" but Spotify left it empty after adding ${trackIds.length} tracks.`
+        `Created "${name}" (${created.id}) but it has 0/${trackIds.length} tracks. Last error: ${detail}`
       );
     }
     cacheNowPlayingPlaylistId(created.id);
-    return buildPlaylistResult(created.id, created.name, trackIds);
+    return buildPlaylistResult(created.id, created.name || name, trackIds);
   };
   const playCue = async (trackIds, startIndex = 0, opts) => {
     if (trackIds.length === 0) {
@@ -1300,7 +1331,7 @@ var createSpotifyClient = (store) => {
       const message = error instanceof Error ? error.message : String(error);
       if (/temporarily unavailable|502|503|timed out|timeout/i.test(message)) {
         throw new Error(
-          "Spotify's API hiccuped while creating the MusicCue playlist (server-side, not the iPhone app). Wait a few seconds and try Play Queue again."
+          `Spotify API hiccup while filling the new playlist: ${message}`
         );
       }
       throw error;

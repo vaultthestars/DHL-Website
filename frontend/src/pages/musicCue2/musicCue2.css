@@ -415,7 +415,7 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
 .music-cue-2__status {
   flex: 0 0 auto;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
   padding: 0.45rem 0.9rem;
@@ -423,13 +423,16 @@ button.music-cue-2__queue-card--track.is-clickable:hover {
   font-size: 0.68rem;
   letter-spacing: 0.06em;
   color: var(--mc2-text-dim);
+  max-height: 30vh;
+  overflow-y: auto;
 }
 
 .music-cue-2__status-main {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 
 .music-cue-2__hover {
