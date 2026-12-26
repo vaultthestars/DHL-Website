@@ -1293,18 +1293,27 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
       }
 
       // Play control above the first queued node (speech-bubble tail).
+      // Auto-show whenever a queue exists (e.g. drawn before Spotify/library finished loading).
       const play = playBtnRef.current;
-      if (play.visible && queueIds.length > 0 && !drawing && !playbackState) {
-        const first = dotsRef.current.find(
-          (dot) => dot.song.id === queueIds[0]
-        );
+      if (queueIds.length > 0 && !drawing && !playbackState) {
+        const first =
+          dotsRef.current.find((dot) => dot.song.id === queueIds[0]) ??
+          dotsRef.current.find((dot) => queueIds.includes(dot.song.id));
         if (first) {
           const anchor = projectAttracted(first);
-          play.anchorX = anchor.px;
-          play.anchorY = anchor.py;
-          play.x = anchor.px;
-          play.y = anchor.py - PLAY_BTN_RADIUS - 36;
+          if (!play.visible) {
+            showPlayButtonAt(anchor.px, anchor.py);
+          } else {
+            play.anchorX = anchor.px;
+            play.anchorY = anchor.py;
+            play.x = anchor.px;
+            play.y = anchor.py - PLAY_BTN_RADIUS - 36;
+          }
         }
+      } else if (play.visible && (queueIds.length === 0 || playbackState)) {
+        hidePlayButton();
+      }
+      if (play.visible && queueIds.length > 0 && !drawing && !playbackState) {
         if (play.radius > 0.5) {
           const r = play.radius;
           const cx = play.x;

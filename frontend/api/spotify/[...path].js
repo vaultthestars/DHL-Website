@@ -1034,8 +1034,15 @@ var createSpotifyClient = (store) => {
     }
   };
   const replacePlaylistTracks = async (playlistId, trackIds) => {
-    await clearPlaylistItems(playlistId);
-    await addTracksToPlaylist(playlistId, trackIds);
+    const uris = trackIds.map((id) => `spotify:track:${id}`);
+    const firstBatch = uris.slice(0, 100);
+    await spotifyFetch(`/playlists/${playlistId}/items`, {
+      method: "PUT",
+      body: JSON.stringify({ uris: firstBatch })
+    });
+    if (uris.length > 100) {
+      await addTracksToPlaylist(playlistId, trackIds.slice(100));
+    }
   };
   const buildPlaylistResult = (playlistId, playlistName, trackIds) => ({
     playlistId,
@@ -1092,28 +1099,20 @@ var createSpotifyClient = (store) => {
       throw new Error("No tracks to play.");
     }
     const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
-    const uris = trackIds.map((id) => `spotify:track:${id}`);
-    if (trackIds.length <= 100) {
-      try {
-        await startPlayback({ uris, offset: { position: safeIndex } });
-        return {
-          playlistName: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
-          matchedCount: trackIds.length,
-          requestedCount: trackIds.length,
-          matchedTrackIds: trackIds
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Could not start playback.";
-        if (!message.includes("403") && !message.includes("404")) {
-          throw error;
-        }
-      }
-    }
     const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
-    await startPlayback({
-      context_uri: `spotify:playlist:${playlist.playlistId}`,
-      offset: { position: safeIndex }
-    });
+    try {
+      await startPlayback({
+        context_uri: `spotify:playlist:${playlist.playlistId}`,
+        offset: { position: safeIndex }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not start playback.";
+      if (!message.includes("403") && !message.includes("404")) {
+        throw error;
+      }
+      const uris = trackIds.map((id) => `spotify:track:${id}`);
+      await startPlayback({ uris, offset: { position: safeIndex } });
+    }
     return {
       playlistName: playlist.playlistName,
       matchedCount: playlist.matchedCount,

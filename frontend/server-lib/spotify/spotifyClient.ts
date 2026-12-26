@@ -735,8 +735,16 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
   };
 
   const replacePlaylistTracks = async (playlistId: string, trackIds: string[]): Promise<void> => {
-    await clearPlaylistItems(playlistId);
-    await addTracksToPlaylist(playlistId, trackIds);
+    // PUT replaces the whole playlist in one shot (avoids slow clear+add on stale cues).
+    const uris = trackIds.map((id) => `spotify:track:${id}`);
+    const firstBatch = uris.slice(0, 100);
+    await spotifyFetch(`/playlists/${playlistId}/items`, {
+      method: "PUT",
+      body: JSON.stringify({ uris: firstBatch }),
+    });
+    if (uris.length > 100) {
+      await addTracksToPlaylist(playlistId, trackIds.slice(100));
+    }
   };
 
   const buildPlaylistResult = (playlistId: string, playlistName: string, trackIds: string[]) => ({
@@ -798,31 +806,24 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     }
 
     const safeIndex = Math.max(0, Math.min(Math.floor(startIndex), trackIds.length - 1));
-    const uris = trackIds.map((id) => `spotify:track:${id}`);
 
-    if (trackIds.length <= 100) {
-      try {
-        await startPlayback({ uris, offset: { position: safeIndex } });
-        return {
-          playlistName: SPOTIFY_NOW_PLAYING_PLAYLIST_NAME,
-          matchedCount: trackIds.length,
-          requestedCount: trackIds.length,
-          matchedTrackIds: trackIds,
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Could not start playback.";
-        if (!message.includes("403") && !message.includes("404")) {
-          throw error;
-        }
-        // Fall back to playlist context for devices that reject direct URIs.
-      }
-    }
-
+    // Always overwrite the MusicCue now-playing playlist, then play from that context
+    // so Spotify never keeps a stale prior cue.
     const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
-    await startPlayback({
-      context_uri: `spotify:playlist:${playlist.playlistId}`,
-      offset: { position: safeIndex },
-    });
+    try {
+      await startPlayback({
+        context_uri: `spotify:playlist:${playlist.playlistId}`,
+        offset: { position: safeIndex },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not start playback.";
+      if (!message.includes("403") && !message.includes("404")) {
+        throw error;
+      }
+      // Some devices reject playlist context — fall back to explicit URI list.
+      const uris = trackIds.map((id) => `spotify:track:${id}`);
+      await startPlayback({ uris, offset: { position: safeIndex } });
+    }
     return {
       playlistName: playlist.playlistName,
       matchedCount: playlist.matchedCount,
