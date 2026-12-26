@@ -239,6 +239,7 @@ export const handleSpotifyRoute = async (
         trackIds?: string[];
         startIndex?: number;
         preferMobile?: boolean;
+        playlistId?: string;
       };
       const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
       const startIndex =
@@ -246,11 +247,18 @@ export const handleSpotifyRoute = async (
           ? body.startIndex
           : 0;
       const preferMobile = Boolean(body?.preferMobile);
+      const playlistId =
+        typeof body?.playlistId === "string" && body.playlistId.trim()
+          ? body.playlistId.trim()
+          : null;
       if (trackIds.length === 0) {
         finish(400, { error: "trackIds array is required." });
         return;
       }
-      finish(200, await client.playCue(trackIds, startIndex, { preferMobile }));
+      finish(
+        200,
+        await client.playCue(trackIds, startIndex, { preferMobile, playlistId })
+      );
       return;
     }
 

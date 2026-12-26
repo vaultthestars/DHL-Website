@@ -44,20 +44,55 @@ const isMobileClient = (): boolean => {
   return /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
 };
 
+const NOW_PLAYING_PLAYLIST_KEY = "music-cue-2-now-playing-playlist-id";
+
+const getStoredNowPlayingPlaylistId = (): string | null => {
+  try {
+    return window.localStorage.getItem(NOW_PLAYING_PLAYLIST_KEY);
+  } catch {
+    return null;
+  }
+};
+
+const storeNowPlayingPlaylistId = (playlistId: string): void => {
+  try {
+    window.localStorage.setItem(NOW_PLAYING_PLAYLIST_KEY, playlistId);
+  } catch {
+    /* ignore quota / private mode */
+  }
+};
+
 /** Start Spotify playback for a drawn cue (requires an active Spotify device). */
-export const playSpotifyCue = (
+export const playSpotifyCue = async (
   trackIds: string[],
   startIndex = 0
-): Promise<{ ok?: boolean; playlistUrl?: string | null }> =>
-  fetchJson("/api/spotify/play-cue", {
+): Promise<{
+  ok?: boolean;
+  playlistId?: string;
+  playlistName?: string;
+  playlistUrl?: string | null;
+}> => {
+  const result = await fetchJson<{
+    ok?: boolean;
+    playlistId?: string;
+    playlistName?: string;
+    playlistUrl?: string | null;
+  }>("/api/spotify/play-cue", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       trackIds,
       startIndex,
       preferMobile: isMobileClient(),
+      // Survive mobile Safari's separate cookie/session vs desktop.
+      playlistId: getStoredNowPlayingPlaylistId(),
     }),
   });
+  if (result.playlistId) {
+    storeNowPlayingPlaylistId(result.playlistId);
+  }
+  return result;
+};
 
 /** Best-effort wake of the Spotify mobile app so it registers as a Connect device. */
 export const wakeSpotifyMobileApp = (): void => {

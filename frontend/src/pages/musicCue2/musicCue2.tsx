@@ -159,7 +159,8 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       const loaded = await loadMockSpotifyLibrary("full");
       setSongs(loaded.songs);
       setStats(loaded.stats);
-      await saveCachedSpotifyLibrary(loaded.songs, loaded.stats);
+      // Do NOT write mock songs into the personal Spotify IndexedDB cache —
+      // that made Connect think Apple/mock ids were real Spotify track ids.
       setLoadProgress(1);
       setMessage(
         `Mock library · ${loaded.songs.length.toLocaleString()} tracks`
@@ -210,14 +211,21 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           if (cancelled) {
             return;
           }
-          if (cached?.songs.length) {
+          const looksLikeSpotify =
+            cached?.songs.some((song) => /^[A-Za-z0-9]{22}$/.test(song.id)) ??
+            false;
+          if (cached?.songs.length && looksLikeSpotify) {
             setSongs(cached.songs);
             setStats(cached.stats);
             setMessage(
               `Cached library · ${cached.songs.length.toLocaleString()} tracks`
             );
           } else {
-            setMessage("Connected — reload your library.");
+            setMessage(
+              cached?.songs.length
+                ? "Connected — cached library isn't Spotify data. Click Reload library."
+                : "Connected — reload your library."
+            );
           }
         } catch {
           if (!cancelled) {
