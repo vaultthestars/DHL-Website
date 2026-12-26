@@ -1,13 +1,20 @@
 /** MusicBrainz artist → genre lookups (≤1 request/sec, one search per artist). */
 
 const CACHE_KEY = "music-cue-2-mb-artist-genres";
-const MIN_INTERVAL_MS = 1200;
+/** MB asks for ≤1 req/sec; stay a bit slower to reduce 503s under load. */
+const MIN_INTERVAL_MS = 1600;
 
 export type ArtistGenreCacheEntry = {
   genre: string;
   tags: string[];
   mbid: string | null;
   fetchedAt: string;
+  /**
+   * true = resolved (even if no genre found).
+   * false = MusicBrainz was busy/unavailable — retry on next genre visit.
+   * Missing on older cache entries → treated as success.
+   */
+  ok?: boolean;
 };
 
 type ArtistSearchPayload = {
@@ -18,6 +25,7 @@ type ArtistSearchPayload = {
     tags?: Array<{ count?: number; name?: string }>;
     genres?: Array<{ count?: number; name?: string }>;
   }>;
+  error?: string;
 };
 
 let lastRequestAt = 0;
@@ -58,6 +66,11 @@ export const clearArtistGenreCache = (): void => {
     /* ignore */
   }
 };
+
+/** Skip artists that already resolved; retry prior 503/network failures. */
+export const cacheEntryIsFinal = (
+  entry: ArtistGenreCacheEntry | undefined
+): boolean => Boolean(entry && entry.ok !== false);
 
 const pickPrimaryGenre = (
   tags: Array<{ count?: number; name?: string }> | undefined,
@@ -103,9 +116,17 @@ const titleCaseGenre = (value: string): string => {
     .join("");
 };
 
+const emptyFailure = (): ArtistGenreCacheEntry => ({
+  genre: "",
+  tags: [],
+  mbid: null,
+  fetchedAt: new Date().toISOString(),
+  ok: false,
+});
+
 /**
  * One MusicBrainz artist search (tags included in search results).
- * Serialized + spaced to respect the 1 req/sec limit.
+ * Serialized + spaced to respect the 1 req/sec limit; 503/429 get long backoff.
  */
 export const fetchArtistGenreFromMusicBrainz = (
   artist: string
@@ -118,22 +139,24 @@ export const fetchArtistGenreFromMusicBrainz = (
         tags: [],
         mbid: null,
         fetchedAt: new Date().toISOString(),
+        ok: true,
       };
     }
-
-    const wait = Math.max(0, MIN_INTERVAL_MS - (Date.now() - lastRequestAt));
-    if (wait > 0) {
-      await sleep(wait);
-    }
-    lastRequestAt = Date.now();
 
     const query = `artist:"${artist.trim().replace(/"/g, " ")}"`;
     const url = `https://musicbrainz.org/ws/2/artist?query=${encodeURIComponent(
       query
     )}&fmt=json&limit=1`;
 
-    let response: Response | null = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // Up to 5 attempts with growing pauses when MB says it's busy.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const wait = Math.max(0, MIN_INTERVAL_MS - (Date.now() - lastRequestAt));
+      if (wait > 0) {
+        await sleep(wait);
+      }
+      lastRequestAt = Date.now();
+
+      let response: Response;
       try {
         // Don't set User-Agent — browsers forbid it; they send their own.
         response = await fetch(url, {
@@ -142,39 +165,47 @@ export const fetchArtistGenreFromMusicBrainz = (
           },
         });
       } catch {
-        return {
-          genre: "",
-          tags: [],
-          mbid: null,
-          fetchedAt: new Date().toISOString(),
-        };
-      }
-      if (response.status === 503 || response.status === 429) {
-        await sleep(2500 + attempt * 1500);
+        await sleep(3000 + attempt * 2000);
         lastRequestAt = Date.now();
         continue;
       }
-      break;
-    }
 
-    if (!response || !response.ok) {
+      if (response.status === 503 || response.status === 429) {
+        // MB "currently busy" / rate limit — cool down before the next try.
+        await sleep(5000 + attempt * 5000);
+        lastRequestAt = Date.now();
+        continue;
+      }
+
+      if (!response.ok) {
+        return emptyFailure();
+      }
+
+      let payload: ArtistSearchPayload;
+      try {
+        payload = (await response.json()) as ArtistSearchPayload;
+      } catch {
+        return emptyFailure();
+      }
+
+      if (payload.error) {
+        await sleep(5000 + attempt * 5000);
+        lastRequestAt = Date.now();
+        continue;
+      }
+
+      const hit = payload.artists?.[0];
+      const picked = pickPrimaryGenre(hit?.tags, hit?.genres);
       return {
-        genre: "",
-        tags: [],
-        mbid: null,
+        genre: titleCaseGenre(picked.genre),
+        tags: picked.tags,
+        mbid: hit?.id ?? null,
         fetchedAt: new Date().toISOString(),
+        ok: true,
       };
     }
 
-    const payload = (await response.json()) as ArtistSearchPayload;
-    const hit = payload.artists?.[0];
-    const picked = pickPrimaryGenre(hit?.tags, hit?.genres);
-    return {
-      genre: titleCaseGenre(picked.genre),
-      tags: picked.tags,
-      mbid: hit?.id ?? null,
-      fetchedAt: new Date().toISOString(),
-    };
+    return emptyFailure();
   };
 
   const scheduled = chain.then(run, run);

@@ -12,6 +12,7 @@ import { applyQueuePlaybackAdvance } from "./cuePlaybackTracking";
 import { loadCachedSpotifyLibrary, saveCachedSpotifyLibrary } from "./libraryCache";
 import "./musicCue2.css";
 import {
+  cacheEntryIsFinal,
   clearArtistGenreCache,
   fetchArtistGenreFromMusicBrainz,
   loadArtistGenreCache,
@@ -294,7 +295,8 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         continue;
       }
       const key = normalizeArtistKey(song.artist);
-      if (!key || seen.has(key) || cache[key]) {
+      // Retry artists that previously failed with MB 503 / network errors.
+      if (!key || seen.has(key) || cacheEntryIsFinal(cache[key])) {
         continue;
       }
       seen.add(key);
@@ -311,6 +313,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
 
     (async () => {
       let done = 0;
+      let failed = 0;
       for (const artist of pendingArtists) {
         if (cancelled) {
           return;
@@ -323,6 +326,9 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         cache[key] = entry;
         saveArtistGenreCache(cache);
         done += 1;
+        if (entry.ok === false) {
+          failed += 1;
+        }
 
         if (entry.genre) {
           setSongs((prev) => {
@@ -347,7 +353,9 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       }
       if (!cancelled) {
         setMessage(
-          `Genre clusters ready · ${pendingArtists.length} artist lookups cached`
+          failed > 0
+            ? `Genre lookup paused · ${failed} artists deferred (MusicBrainz busy — reopen Genre to retry)`
+            : `Genre clusters ready · ${pendingArtists.length} artist lookups cached`
         );
       }
     })();
