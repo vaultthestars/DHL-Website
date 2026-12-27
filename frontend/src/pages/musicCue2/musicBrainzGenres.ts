@@ -67,6 +67,63 @@ export const clearArtistGenreCache = (): void => {
   }
 };
 
+/** Merge imported entries into the local cache (imported wins on conflict). */
+export const mergeArtistGenreCache = (
+  incoming: Record<string, ArtistGenreCacheEntry>
+): { merged: number; total: number } => {
+  const cache = loadArtistGenreCache();
+  let merged = 0;
+  for (const [key, entry] of Object.entries(incoming)) {
+    if (!key || !entry || typeof entry !== "object") {
+      continue;
+    }
+    cache[key] = {
+      genre: typeof entry.genre === "string" ? entry.genre : "",
+      tags: Array.isArray(entry.tags)
+        ? entry.tags.filter((t) => typeof t === "string")
+        : [],
+      mbid: typeof entry.mbid === "string" ? entry.mbid : null,
+      fetchedAt:
+        typeof entry.fetchedAt === "string"
+          ? entry.fetchedAt
+          : new Date().toISOString(),
+      ok: entry.ok !== false,
+    };
+    merged += 1;
+  }
+  saveArtistGenreCache(cache);
+  return { merged, total: Object.keys(cache).length };
+};
+
+export const countArtistGenreCache = (): number =>
+  Object.keys(loadArtistGenreCache()).length;
+
+export const downloadArtistGenreCache = (): void => {
+  const cache = loadArtistGenreCache();
+  const blob = new Blob([JSON.stringify(cache, null, 2)], {
+    type: "application/json",
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `music-cue-2-genre-cache-${new Date()
+    .toISOString()
+    .slice(0, 10)}.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+};
+
+export const parseArtistGenreCacheFile = async (
+  file: File
+): Promise<Record<string, ArtistGenreCacheEntry>> => {
+  const text = await file.text();
+  const parsed = JSON.parse(text) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Genre cache file must be a JSON object.");
+  }
+  return parsed as Record<string, ArtistGenreCacheEntry>;
+};
+
 /** Skip artists that already resolved; retry prior 503/network failures. */
 export const cacheEntryIsFinal = (
   entry: ArtistGenreCacheEntry | undefined

@@ -14,10 +14,14 @@ import "./musicCue2.css";
 import {
   cacheEntryIsFinal,
   clearArtistGenreCache,
+  countArtistGenreCache,
+  downloadArtistGenreCache,
   fetchArtistGenreFromMusicBrainz,
   genresFromCacheEntry,
   loadArtistGenreCache,
+  mergeArtistGenreCache,
   normalizeArtistKey,
+  parseArtistGenreCacheFile,
   saveArtistGenreCache,
   songNeedsGenreLookup,
 } from "./musicBrainzGenres";
@@ -67,6 +71,8 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const [clusterMode, setClusterMode] = useState<ClusterMode>("playlist");
   const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const [lineMode, setLineMode] = useState<LineMode>("on");
+  const [genreCacheRev, setGenreCacheRev] = useState(0);
+  const genreImportRef = useRef<HTMLInputElement | null>(null);
   const [queueSongIds, setQueueSongIds] = useState<string[]>([]);
   const [drawingQueue, setDrawingQueue] = useState(false);
   const [playback, setPlayback] = useState<QueuePlayback | null>(null);
@@ -374,7 +380,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     return () => {
       cancelled = true;
     };
-  }, [clusterMode, songs.length]);
+  }, [clusterMode, songs.length, genreCacheRev]);
 
   // Continuous cluster force sim — skipped for 3D artist Fibonacci layout.
   useEffect(() => {
@@ -817,6 +823,63 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           >
             {lineMode === "on" ? "Lines on" : "Lines off"}
           </button>
+
+          <button
+            type="button"
+            className="music-cue-2__btn music-cue-2__btn--ghost"
+            title="Download MusicBrainz genre cache as JSON"
+            onClick={() => {
+              const n = countArtistGenreCache();
+              downloadArtistGenreCache();
+              setMessage(
+                n
+                  ? `Exported ${n.toLocaleString()} artist genre lookups`
+                  : "Genre cache is empty — nothing to export"
+              );
+            }}
+          >
+            Export genres
+          </button>
+          <button
+            type="button"
+            className="music-cue-2__btn music-cue-2__btn--ghost"
+            title="Import a genre cache JSON from another device"
+            onClick={() => genreImportRef.current?.click()}
+          >
+            Import genres
+          </button>
+          <input
+            ref={genreImportRef}
+            type="file"
+            accept="application/json,.json"
+            hidden
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (!file) {
+                return;
+              }
+              void (async () => {
+                try {
+                  const incoming = await parseArtistGenreCacheFile(file);
+                  const { merged, total } = mergeArtistGenreCache(incoming);
+                  setGenreCacheRev((value) => value + 1);
+                  if (clusterMode !== "genre") {
+                    setClusterMode("genre");
+                  }
+                  setMessage(
+                    `Imported ${merged.toLocaleString()} artists · cache now ${total.toLocaleString()}`
+                  );
+                } catch (error) {
+                  setMessage(
+                    error instanceof Error
+                      ? error.message
+                      : "Could not import genre cache."
+                  );
+                }
+              })();
+            }}
+          />
 
           <button
             type="button"
