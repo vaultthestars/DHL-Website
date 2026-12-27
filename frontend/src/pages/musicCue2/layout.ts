@@ -208,23 +208,27 @@ export function buildInitialClusters(
 
 /**
  * Place songs from current cluster positions.
- * Single membership → offset inside the sphere; multi → average of centers.
+ * Single membership → offset inside the sphere; multi → average of those
+ * cluster centers (meta rings never own songs — only leaf genres do).
  */
 export function buildClusteredSongDots(
   songs: MusicCue2Song[],
   clusters: ClusterNode[],
   mode: ClusterMode
 ): SongDot[] {
-  const byId = new Map(clusters.map((c) => [c.id, c]));
+  // Placement / membership use leaf clusters only (ignore meta parent rings).
+  const leafById = new Map(
+    clusters.filter((c) => c.kind !== "meta").map((c) => [c.id, c] as const)
+  );
 
   return songs.map((song) => {
-    const ids = songClusterIds(song, mode).filter((id) => byId.has(id));
+    const ids = songClusterIds(song, mode).filter((id) => leafById.has(id));
     let x = WORLD_CENTER;
     let y = WORLD_CENTER;
     let z = 0;
 
     if (ids.length === 1) {
-      const cluster = byId.get(ids[0])!;
+      const cluster = leafById.get(ids[0])!;
       const theta = hash01(`${song.id}:th`) * Math.PI * 2;
       const phi = Math.acos(2 * hash01(`${song.id}:ph`) - 1);
       const radial = 0.2 + hash01(`${song.id}:rad`) * 0.7;
@@ -237,7 +241,7 @@ export function buildClusteredSongDots(
       let sy = 0;
       let sz = 0;
       for (const id of ids) {
-        const cluster = byId.get(id)!;
+        const cluster = leafById.get(id)!;
         sx += cluster.x;
         sy += cluster.y;
         sz += cluster.z;
@@ -302,36 +306,12 @@ export function buildMembershipSegments(
   return segments;
 }
 
-/**
- * One segment per pair of clusters that share ≥1 song.
- * Ends sit on each sphere surface (along the center–center line).
- */
-export function buildClusterLinkSegments(
-  songs: MusicCue2Song[],
-  clusters: ClusterNode[],
-  mode: ClusterMode
+const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+function segmentsFromSharedCounts(
+  shared: Map<string, number>,
+  byId: Map<string, ClusterNode>
 ): ClusterLinkSegment[] {
-  if (clusters.length < 2 || songs.length === 0) {
-    return [];
-  }
-
-  const byId = new Map(clusters.map((c) => [c.id, c]));
-  const shared = new Map<string, number>();
-  const pairKey = (a: string, b: string) => (a < b ? `${a}|${b}` : `${b}|${a}`);
-
-  for (const song of songs) {
-    const ids = songClusterIds(song, mode).filter((id) => byId.has(id));
-    if (ids.length < 2) {
-      continue;
-    }
-    for (let i = 0; i < ids.length; i += 1) {
-      for (let j = i + 1; j < ids.length; j += 1) {
-        const key = pairKey(ids[i], ids[j]);
-        shared.set(key, (shared.get(key) ?? 0) + 1);
-      }
-    }
-  }
-
   let maxShared = 1;
   shared.forEach((count) => {
     maxShared = Math.max(maxShared, count);
@@ -371,6 +351,106 @@ export function buildClusterLinkSegments(
   });
 
   return segments;
+}
+
+/**
+ * One segment per pair of clusters that share ≥1 song.
+ * Ends sit on each sphere surface (along the center–center line).
+ */
+export function buildClusterLinkSegments(
+  songs: MusicCue2Song[],
+  clusters: ClusterNode[],
+  mode: ClusterMode
+): ClusterLinkSegment[] {
+  if (clusters.length < 2 || songs.length === 0) {
+    return [];
+  }
+
+  const byId = new Map(clusters.map((c) => [c.id, c]));
+  const shared = new Map<string, number>();
+
+  for (const song of songs) {
+    const ids = songClusterIds(song, mode).filter((id) => byId.has(id));
+    if (ids.length < 2) {
+      continue;
+    }
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const key = pairKey(ids[i], ids[j]);
+        shared.set(key, (shared.get(key) ?? 0) + 1);
+      }
+    }
+  }
+
+  return segmentsFromSharedCounts(shared, byId);
+}
+
+/**
+ * Genre-mode links:
+ * - Same meta → edge between the two leaf subgenres (inside that meta ring).
+ * - Different metas → edge between the meta rings (not the leaves).
+ * - Orphan leaves (no meta) act as their own top-level endpoint.
+ * Brightness scales with how many songs reinforce the edge (once per song).
+ */
+export function buildGenreLinkSegments(
+  songs: MusicCue2Song[],
+  clusters: ClusterNode[]
+): ClusterLinkSegment[] {
+  if (clusters.length < 2 || songs.length === 0) {
+    return [];
+  }
+
+  const byId = new Map(clusters.map((c) => [c.id, c]));
+  const leafById = new Map(
+    clusters.filter((c) => c.kind !== "meta").map((c) => [c.id, c] as const)
+  );
+  const shared = new Map<string, number>();
+
+  for (const song of songs) {
+    const leafIds = songClusterIds(song, "genre").filter((id) =>
+      leafById.has(id)
+    );
+    if (leafIds.length < 2) {
+      continue;
+    }
+
+    // One contribution per song per logical edge (avoid double-counting
+    // multiple leaf pairs that collapse to the same meta↔meta link).
+    const songEdges = new Set<string>();
+    for (let i = 0; i < leafIds.length; i += 1) {
+      for (let j = i + 1; j < leafIds.length; j += 1) {
+        const a = leafById.get(leafIds[i])!;
+        const b = leafById.get(leafIds[j])!;
+        const metaA = a.parentMetaId ?? null;
+        const metaB = b.parentMetaId ?? null;
+
+        let endA: string;
+        let endB: string;
+        if (metaA && metaB && metaA === metaB) {
+          // Intra-meta: connect the two subgenres.
+          endA = a.id;
+          endB = b.id;
+        } else {
+          // Cross-meta (or orphan): connect top-level endpoints.
+          endA = metaA ?? a.id;
+          endB = metaB ?? b.id;
+        }
+        if (endA === endB) {
+          continue;
+        }
+        if (!byId.has(endA) || !byId.has(endB)) {
+          continue;
+        }
+        songEdges.add(pairKey(endA, endB));
+      }
+    }
+
+    songEdges.forEach((key) => {
+      shared.set(key, (shared.get(key) ?? 0) + 1);
+    });
+  }
+
+  return segmentsFromSharedCounts(shared, byId);
 }
 
 export function hitTestCluster2d(

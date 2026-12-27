@@ -57,6 +57,10 @@ export type ClusterNode = {
   radius: number;
   memberCount: number;
   birth: number;
+  /** Genre-meta mock: large parent ring vs leaf genre. */
+  kind?: "leaf" | "meta";
+  /** Leaf genres nested under a `__meta__:…` cluster. */
+  parentMetaId?: string | null;
 };
 
 /** World-space placement for a song. */

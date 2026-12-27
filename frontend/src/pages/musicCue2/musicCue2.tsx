@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { pagesetter, reactvar } from "../../App";
 import type { Viewport } from "../../hooks/useWindowSize";
 import { stepClusterSimulation } from "./clusterPhysics";
+import { attachGenreMetaClusters } from "./genreMeta";
+import { stepGenreMetaSimulation } from "./genreMetaPhysics";
 import {
   buildClusteredSongDots,
   buildClusterLinkSegments,
+  buildGenreLinkSegments,
   buildInitialClusters,
   WORLD_CENTER,
 } from "./layout";
@@ -116,13 +119,14 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     [songs, clusters, clusterMode]
   );
 
-  const clusterLinkSegments = useMemo(
-    () =>
-      lineMode === "on"
-        ? buildClusterLinkSegments(songs, clusters, clusterMode)
-        : [],
-    [lineMode, songs, clusters, clusterMode]
-  );
+  const clusterLinkSegments = useMemo(() => {
+    if (lineMode !== "on") {
+      return [];
+    }
+    return clusterMode === "genre"
+      ? buildGenreLinkSegments(songs, clusters)
+      : buildClusterLinkSegments(songs, clusters, clusterMode);
+  }, [lineMode, songs, clusters, clusterMode]);
 
   const hoveredSong = hoveredId ? songById.get(hoveredId) ?? null : null;
   const selectedSong = selectedId ? songById.get(selectedId) ?? null : null;
@@ -257,13 +261,17 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       : clusterMode === "playlist"
         ? "ring"
         : "disc";
-    const next = buildInitialClusters(
+    const now = performance.now();
+    let next = buildInitialClusters(
       songs,
       clusterMode,
       stats,
-      performance.now(),
+      now,
       layoutKind
     );
+    if (clusterMode === "genre") {
+      next = attachGenreMetaClusters(next, now);
+    }
     clustersRef.current = next;
     setClusters(next);
   }, [clusterMode, songs, stats, useFibonacciLayout]);
@@ -397,16 +405,23 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           clusterModeRef.current === "artist"
         )
       ) {
-        clustersRef.current = stepClusterSimulation(clustersRef.current, {
+        const dim = viewModeRef.current === "3d" ? 3 : 2;
+        const simOpts = {
           now,
-          dim: viewModeRef.current === "3d" ? 3 : 2,
+          dim: dim as 2 | 3,
           draggingIds: draggingIdsRef.current,
           centerX: WORLD_CENTER,
           centerY: WORLD_CENTER,
           centerZ: 0,
-          // 2D: no universal center spring (avoids a tight trypophobic clump).
-          centerPull: viewModeRef.current === "3d",
-        });
+        };
+        clustersRef.current =
+          clusterModeRef.current === "genre"
+            ? stepGenreMetaSimulation(clustersRef.current, simOpts)
+            : stepClusterSimulation(clustersRef.current, {
+                ...simOpts,
+                // 2D: no universal center spring (avoids a tight trypophobic clump).
+                centerPull: viewModeRef.current === "3d",
+              });
         frame += 1;
         if (frame % 2 === 0 || draggingIdsRef.current.size > 0) {
           setClusters(clustersRef.current);

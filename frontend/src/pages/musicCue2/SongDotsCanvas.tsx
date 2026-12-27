@@ -878,9 +878,15 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         collectNearCursor(project, cursor.x, cursor.y, brushRef.current.radius);
       }
 
-      // Bucket songs by primary cluster for per-cluster painter's order.
+      // Single-membership songs paint with their cluster; multi-membership
+      // songs sit at the average of their clusters and paint in a later pass.
       const dotsByCluster = new Map<string, typeof dotsRef.current>();
+      const multiMembershipDots: typeof dotsRef.current = [];
       for (const dot of dotsRef.current) {
+        if (dot.clusterIds.length > 1) {
+          multiMembershipDots.push(dot);
+          continue;
+        }
         const primary = dot.clusterIds[0];
         if (!primary) {
           continue;
@@ -898,6 +904,8 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         px: number;
         py: number;
         depth: number;
+        /** Painter depth — metas use the back of the sphere (concave shell). */
+        sortDepth: number;
         rPx: number;
         fade: number;
       };
@@ -914,18 +922,31 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         ) {
           continue;
         }
+        const isMeta = cluster.kind === "meta";
+        // Flat disc at the center would fight nested genres. Treat metas as the
+        // far hemisphere wall (+cam.z is farther) so they stay behind contents.
+        const sortDepth =
+          isMeta && mode === "3d" ? p.depth + cluster.radius : p.depth;
         projected.push({
           cluster,
           px: p.px,
           py: p.py,
           depth: p.depth,
+          sortDepth,
           rPx,
           fade: depthFade(p.depth),
         });
       }
-      if (mode === "3d" && projected.length > 1) {
-        // Back-to-front: larger cam.z is farther; nearer (more negative) paints last.
-        projected.sort((a, b) => b.depth - a.depth);
+      if (projected.length > 1) {
+        projected.sort((a, b) => {
+          if (mode === "3d") {
+            return b.sortDepth - a.sortDepth;
+          }
+          // 2D: paint meta shells before nested leaves.
+          const aMeta = a.cluster.kind === "meta" ? 0 : 1;
+          const bMeta = b.cluster.kind === "meta" ? 0 : 1;
+          return aMeta - bMeta;
+        });
       }
 
       // Lines sit under every cluster stack.
@@ -968,9 +989,10 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
 
       for (let i = 0; i < projected.length; i += 1) {
         const item = projected[i];
-        const strokeA = 0.9 * item.fade;
+        const isMeta = item.cluster.kind === "meta";
+        const strokeA = (isMeta ? 0.45 : 0.9) * item.fade;
 
-        // 1. Background
+        // 1. Opaque black fill — occludes underlay lines (incl. meta rings).
         overlayCtx.beginPath();
         overlayCtx.arc(item.px, item.py, item.rPx, 0, Math.PI * 2);
         overlayCtx.fillStyle = "#000000";
@@ -980,10 +1002,10 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         overlayCtx.beginPath();
         overlayCtx.arc(item.px, item.py, item.rPx, 0, Math.PI * 2);
         overlayCtx.strokeStyle = `rgba(255,255,255,${strokeA.toFixed(3)})`;
-        overlayCtx.lineWidth = 1.15;
+        overlayCtx.lineWidth = isMeta ? 2.1 : 1.15;
         overlayCtx.stroke();
 
-        if (mode === "2d") {
+        if (mode === "2d" && !isMeta) {
           overlayCtx.beginPath();
           overlayCtx.arc(item.px, item.py, 4.5, 0, Math.PI * 2);
           overlayCtx.strokeStyle = `rgba(255,255,255,${(0.7 * item.fade).toFixed(3)})`;
@@ -1012,23 +1034,66 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           }
         }
 
-        // 4. Label
+        // 4. Label (always try to name meta rings)
         if (
-          labelZoomOk &&
+          (isMeta || labelZoomOk) &&
           item.rPx > 16 &&
-          labelsDrawn < labelBudget
+          (isMeta || labelsDrawn < labelBudget)
         ) {
-          labelsDrawn += 1;
+          if (!isMeta) {
+            labelsDrawn += 1;
+          }
           const label =
             item.cluster.label.length > 28
               ? `${item.cluster.label.slice(0, 27)}…`
               : item.cluster.label;
-          overlayCtx.fillStyle = `rgba(255,255,255,${(0.72 * item.fade).toFixed(3)})`;
+          overlayCtx.fillStyle = `rgba(255,255,255,${(
+            (isMeta ? 0.55 : 0.72) * item.fade
+          ).toFixed(3)})`;
+          overlayCtx.font = isMeta
+            ? "600 11px Helvetica Neue, Helvetica, Arial, sans-serif"
+            : "500 10px Helvetica Neue, Helvetica, Arial, sans-serif";
           overlayCtx.fillText(label, item.px, item.py - item.rPx - 4);
+          overlayCtx.font =
+            "500 10px Helvetica Neue, Helvetica, Arial, sans-serif";
         }
       }
 
-      // Songs whose primary cluster is off-screen still need a mark.
+      // Multi-membership songs: average of their leaf clusters (not owned by one).
+      if (multiMembershipDots.length > 0) {
+        const multiProjected = multiMembershipDots.map((dot) => {
+          const sp = projectAttracted(dot);
+          return { dot, ...sp };
+        });
+        if (mode === "3d" && multiProjected.length > 1) {
+          multiProjected.sort((a, b) => b.depth - a.depth);
+        }
+        for (let d = 0; d < multiProjected.length; d += 1) {
+          const item = multiProjected[d];
+          if (
+            item.px < -4 ||
+            item.px > cssW + 4 ||
+            item.py < -4 ||
+            item.py > cssH + 4
+          ) {
+            continue;
+          }
+          drawnDotIds.add(item.dot.song.id);
+          const fade = depthFade(item.depth);
+          let [r, g, b] = MUSIC_CUE_2_PALETTE_RGB[item.dot.colorIndex] ?? [
+            255, 255, 255,
+          ];
+          if (queueActive) {
+            [r, g, b] = muteSongRgb(r, g, b);
+          }
+          overlayCtx.beginPath();
+          overlayCtx.arc(item.px, item.py, dotR, 0, Math.PI * 2);
+          overlayCtx.fillStyle = `rgba(${Math.round(r)},${Math.round(g)},${Math.round(b)},${fade.toFixed(3)})`;
+          overlayCtx.fill();
+        }
+      }
+
+      // Songs with no cluster (or whose only cluster is off-screen) still need a mark.
       for (const dot of dotsRef.current) {
         if (drawnDotIds.has(dot.song.id)) {
           continue;
