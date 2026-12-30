@@ -476,3 +476,37 @@ export function hitTestCluster2d(
   }
   return best;
 }
+
+/**
+ * Hit-test for dragging. Nested genre leaves are ignored (not draggable).
+ * Meta clusters use their full disk so subgenres inside can't steal the grab.
+ */
+export function hitTestDraggableCluster2d(
+  worldX: number,
+  worldY: number,
+  clusters: ClusterNode[],
+  pad = 10
+): ClusterNode | null {
+  // Prefer the smallest meta whose filled disk contains the point.
+  let bestMeta: ClusterNode | null = null;
+  let bestMetaRadius = Infinity;
+  for (const cluster of clusters) {
+    if (cluster.kind !== "meta") {
+      continue;
+    }
+    const d = Math.hypot(cluster.x - worldX, cluster.y - worldY);
+    if (d <= cluster.radius + pad && cluster.radius < bestMetaRadius) {
+      bestMeta = cluster;
+      bestMetaRadius = cluster.radius;
+    }
+  }
+  if (bestMeta) {
+    return bestMeta;
+  }
+
+  // Orphans / playlist-artist rings — skip nested leaves under a meta.
+  const topLevel = clusters.filter(
+    (cluster) => cluster.kind !== "meta" && !cluster.parentMetaId
+  );
+  return hitTestCluster2d(worldX, worldY, topLevel, pad);
+}

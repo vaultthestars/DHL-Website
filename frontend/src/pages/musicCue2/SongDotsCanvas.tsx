@@ -4,7 +4,7 @@ import {
   projectWorld3d,
   sech,
 } from "./clusterPhysics";
-import { hitTestCluster2d, WORLD_CENTER } from "./layout";
+import { hitTestDraggableCluster2d, WORLD_CENTER } from "./layout";
 import { MUSIC_CUE_2_PALETTE_RGB } from "./palette";
 import type {
   ClusterLinkSegment,
@@ -59,16 +59,28 @@ type QueueForkVisual = {
   bornAt: number;
 };
 
-/** Detour while the current song still plays: A ── D ── C instead of snapping A→C. */
+/** Detour while the current song still plays: A ── D ── C (── B) instead of snapping A→C. */
 type PathBend = {
   fromSongId: string;
   toSongId: string;
-  hinges: Array<{ x: number; y: number; z: number; atProgress: number }>;
+  hinges: Array<{
+    x: number;
+    y: number;
+    z: number;
+    atProgress: number;
+    bornAt: number;
+  }>;
 };
 
 const NEARBY_COUNT = 5;
 const NEARBY_EDGE_PAD = 26;
 const FORK_VISUAL_MS = 2800;
+const BEND_FADE_IN_MS = 750;
+
+function smoothstep01(t: number): number {
+  const x = Math.min(1, Math.max(0, t));
+  return x * x * (3 - 2 * x);
+}
 
 const BRUSH_RADIUS = 40;
 const BRUSH_OVERSHOOT = 45;
@@ -550,7 +562,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
       view2dRef.current
     );
     return Boolean(
-      hitTestCluster2d(world.x, world.y, clustersRef.current)
+      hitTestDraggableCluster2d(world.x, world.y, clustersRef.current)
     );
   };
 
@@ -1354,17 +1366,18 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           if (bend && headA) {
             const hingePts = bend.hinges.map((h) => projectAttracted(h));
             const last = hingePts[hingePts.length - 1];
+            const cIndex = playbackState.songIds.indexOf(bend.toSongId);
             const dest =
-              (bend.toSongId &&
-                queuePts[
-                  playbackState.songIds.indexOf(bend.toSongId)
-                ]) ||
-              headB;
+              (cIndex >= 0 ? queuePts[cIndex] : null) || headB;
+            const afterC = cIndex >= 0 ? queuePts[cIndex + 1] ?? null : null;
             const hinge = bend.hinges[bend.hinges.length - 1];
             const denom = Math.max(1e-4, 1 - hinge.atProgress);
             const localT = Math.min(
               1,
               Math.max(0, (t - hinge.atProgress) / denom)
+            );
+            const fadeIn = smoothstep01(
+              (performance.now() - hinge.bornAt) / BEND_FADE_IN_MS
             );
             if (dest && last) {
               hx = last.px + (dest.px - last.px) * localT;
@@ -1387,6 +1400,78 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               strokeQueueGrad(prev.px, prev.py, hp.px, hp.py, 2.9, 0.88);
               prev = hp;
             }
+
+            // New detour fades in: full D→C, then C→B (original next).
+            if (last && dest) {
+              strokeQueueGrad(
+                last.px,
+                last.py,
+                dest.px,
+                dest.py,
+                2.2,
+                0.4 * fadeIn
+              );
+            }
+            if (dest && afterC) {
+              strokeQueueGrad(
+                dest.px,
+                dest.py,
+                afterC.px,
+                afterC.py,
+                2.2,
+                0.38 * fadeIn
+              );
+            }
+
+            // Unplayed remainder after the C→B bridge (or after C if no B).
+            overlayCtx.beginPath();
+            overlayCtx.strokeStyle = "rgba(255,255,255,0.45)";
+            overlayCtx.lineWidth = 1.5;
+            overlayCtx.lineJoin = "round";
+            overlayCtx.lineCap = "round";
+            let remStarted = false;
+            // Playhead → C (unplayed part of D→C).
+            if (dest && (hx !== dest.px || hy !== dest.py)) {
+              overlayCtx.moveTo(hx, hy);
+              overlayCtx.lineTo(dest.px, dest.py);
+              remStarted = true;
+            }
+            const remStartIdx = afterC
+              ? cIndex + 2
+              : cIndex >= 0
+                ? cIndex + 1
+                : idx + 1;
+            for (let i = remStartIdx; i < queuePts.length; i += 1) {
+              const p = queuePts[i];
+              if (!p) {
+                continue;
+              }
+              if (!remStarted) {
+                overlayCtx.moveTo(
+                  afterC?.px ?? dest?.px ?? hx,
+                  afterC?.py ?? dest?.py ?? hy
+                );
+                remStarted = true;
+              }
+              overlayCtx.lineTo(p.px, p.py);
+            }
+            if (remStarted) {
+              overlayCtx.stroke();
+            }
+
+            // Active playhead along D→C — pulsed, faded in with the detour.
+            if (last && dest) {
+              const pulse =
+                0.78 + 0.22 * Math.sin(performance.now() / 380);
+              strokeQueueGrad(
+                activeFromX,
+                activeFromY,
+                hx,
+                hy,
+                2.6 + 1.4 * pulse,
+                (0.75 + 0.25 * pulse) * fadeIn
+              );
+            }
           } else {
             hx =
               headA && headB
@@ -1407,42 +1492,42 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               }
               strokeQueueGrad(a.px, a.py, b.px, b.py, 2.9, 0.88);
             }
-          }
 
-          // Unplayed remainder stays white (from playhead → end).
-          overlayCtx.beginPath();
-          overlayCtx.strokeStyle = "rgba(255,255,255,0.45)";
-          overlayCtx.lineWidth = 1.5;
-          overlayCtx.lineJoin = "round";
-          overlayCtx.lineCap = "round";
-          let remStarted = false;
-          if (headA && idx < queuePts.length - 1) {
-            overlayCtx.moveTo(hx, hy);
-            remStarted = true;
-            for (let i = idx + 1; i < queuePts.length; i += 1) {
-              const p = queuePts[i];
-              if (!p) {
-                continue;
+            // Unplayed remainder stays white (from playhead → end).
+            overlayCtx.beginPath();
+            overlayCtx.strokeStyle = "rgba(255,255,255,0.45)";
+            overlayCtx.lineWidth = 1.5;
+            overlayCtx.lineJoin = "round";
+            overlayCtx.lineCap = "round";
+            let remStarted = false;
+            if (headA && idx < queuePts.length - 1) {
+              overlayCtx.moveTo(hx, hy);
+              remStarted = true;
+              for (let i = idx + 1; i < queuePts.length; i += 1) {
+                const p = queuePts[i];
+                if (!p) {
+                  continue;
+                }
+                overlayCtx.lineTo(p.px, p.py);
               }
-              overlayCtx.lineTo(p.px, p.py);
             }
-          }
-          if (remStarted) {
-            overlayCtx.stroke();
-          }
+            if (remStarted) {
+              overlayCtx.stroke();
+            }
 
-          // Active playhead segment — gently pulsed.
-          if (headA && idx < queuePts.length - 1) {
-            const pulse =
-              0.78 + 0.22 * Math.sin(performance.now() / 380);
-            strokeQueueGrad(
-              activeFromX,
-              activeFromY,
-              hx,
-              hy,
-              2.6 + 1.4 * pulse,
-              0.75 + 0.25 * pulse
-            );
+            // Active playhead segment — gently pulsed.
+            if (headA && idx < queuePts.length - 1) {
+              const pulse =
+                0.78 + 0.22 * Math.sin(performance.now() / 380);
+              strokeQueueGrad(
+                activeFromX,
+                activeFromY,
+                hx,
+                hy,
+                2.6 + 1.4 * pulse,
+                0.75 + 0.25 * pulse
+              );
+            }
           }
         } else {
           overlayCtx.beginPath();
@@ -2019,6 +2104,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               let hx = from.x;
               let hy = from.y;
               let hz = from.z;
+              const now = performance.now();
               const existing = pathBendRef.current;
               if (
                 existing &&
@@ -2041,7 +2127,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
                   toSongId: nearbyId,
                   hinges: [
                     ...existing.hinges,
-                    { x: hx, y: hy, z: hz, atProgress: t },
+                    { x: hx, y: hy, z: hz, atProgress: t, bornAt: now },
                   ],
                 };
               } else {
@@ -2052,7 +2138,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
                 pathBendRef.current = {
                   fromSongId: from.song.id,
                   toSongId: nearbyId,
-                  hinges: [{ x: hx, y: hy, z: hz, atProgress: t }],
+                  hinges: [
+                    { x: hx, y: hy, z: hz, atProgress: t, bornAt: now },
+                  ],
                 };
               }
 
@@ -2062,7 +2150,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
                 z: hz,
                 oldNextId: oldNext?.song.id ?? null,
                 newNextId: nearbyId,
-                bornAt: performance.now(),
+                bornAt: now,
               });
             }
             onInsertNextRef.current?.(nearbyId);
@@ -2140,14 +2228,13 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             rect.height,
             view2dRef.current
           );
-          const cluster = hitTestCluster2d(
+          // Metas use a full-disk hitbox; nested leaves are ignored for drag.
+          const cluster = hitTestDraggableCluster2d(
             world.x,
             world.y,
             clustersRef.current
           );
-          // Nested genre leaves stay locked inside their meta — dragging them
-          // fights the tether/clamp and can fling the meta across the world.
-          if (cluster && !cluster.parentMetaId) {
+          if (cluster) {
             dragClusterRef.current = {
               id: cluster.id,
               grabDx: cluster.x - world.x,
