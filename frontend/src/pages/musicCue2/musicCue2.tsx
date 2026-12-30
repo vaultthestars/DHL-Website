@@ -92,6 +92,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const clusterModeRef = useRef<ClusterMode>(clusterMode);
   const playbackRef = useRef<QueuePlayback | null>(null);
   const queueSongIdsRef = useRef<string[]>(queueSongIds);
+  const drawingQueueRef = useRef(drawingQueue);
   const spotifyTrackRef = useRef<{
     persistentId: string | null;
     cueIndex: number;
@@ -103,6 +104,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   clusterModeRef.current = clusterMode;
   playbackRef.current = playback;
   queueSongIdsRef.current = queueSongIds;
+  drawingQueueRef.current = drawingQueue;
 
   // 3D starts on a Fibonacci sphere (artist stays put; playlist/genre then force-sims).
   const useFibonacciLayout = viewMode === "3d";
@@ -784,6 +786,10 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
         if (cancelled) {
           return;
         }
+        // Never reshape the queue from Spotify while the user is drawing a new cue.
+        if (drawingQueueRef.current) {
+          return;
+        }
         const current = playbackRef.current;
         if (!current?.spotifySync) {
           return;
@@ -1177,7 +1183,18 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
             }
             setQueueSongIds(ids);
           }}
-          onDrawingChange={setDrawingQueue}
+          onDrawingChange={(drawing) => {
+            drawingQueueRef.current = drawing;
+            setDrawingQueue(drawing);
+            // Starting a new draw while a cue plays: stop local playback sync
+            // immediately so Spotify can't reinject the old track into the new list.
+            if (drawing) {
+              playbackRef.current = null;
+              setPlayback(null);
+              setPlaybackProgress(0);
+              spotifyTrackRef.current = { persistentId: null, cueIndex: -1 };
+            }
+          }}
           onPlayQueue={(ids) => {
             void handlePlayQueue(ids);
           }}

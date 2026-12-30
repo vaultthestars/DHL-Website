@@ -60,18 +60,46 @@ type QueueForkVisual = {
   bornAt: number;
 };
 
-/** Detour while the current song still plays: A ── D ── C (── B) instead of snapping A→C. */
+/**
+ * Detour while the current song still plays: A ── D ── C (── B).
+ * Hinges are parametric (fraction along two anchors) so D rides physics with A/B.
+ */
+type PathBendHinge = {
+  /** Lerp start song id; null = previous resolved hinge. */
+  fromId: string | null;
+  /** Lerp end song id (original B, or prior destination C). */
+  toId: string;
+  fraction: number;
+  atProgress: number;
+  bornAt: number;
+};
+
 type PathBend = {
   fromSongId: string;
   toSongId: string;
-  hinges: Array<{
-    x: number;
-    y: number;
-    z: number;
-    atProgress: number;
-    bornAt: number;
-  }>;
+  hinges: PathBendHinge[];
 };
+
+function resolveBendHinges(
+  bend: PathBend,
+  byId: Map<string, { x: number; y: number; z: number }>
+): Array<{ x: number; y: number; z: number }> {
+  const out: Array<{ x: number; y: number; z: number }> = [];
+  for (const hinge of bend.hinges) {
+    const from = hinge.fromId ? byId.get(hinge.fromId) : out[out.length - 1];
+    const to = byId.get(hinge.toId);
+    if (!from || !to) {
+      continue;
+    }
+    const f = hinge.fraction;
+    out.push({
+      x: from.x + (to.x - from.x) * f,
+      y: from.y + (to.y - from.y) * f,
+      z: from.z + (to.z - from.z) * f,
+    });
+  }
+  return out;
+}
 
 const NEARBY_COUNT = 5;
 const NEARBY_EDGE_PAD = 26;
@@ -856,24 +884,28 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           : null;
 
       if (activeBend) {
+        const hingeWorlds = resolveBendHinges(activeBend, byId);
+        const hingePt = hingeWorlds[hingeWorlds.length - 1];
         const hinge = activeBend.hinges[activeBend.hinges.length - 1];
         const to =
           byId.get(activeBend.toSongId) ??
           byId.get(state.songIds[state.index + 1]) ??
           from;
-        const denom = Math.max(1e-4, 1 - hinge.atProgress);
-        const localT = Math.min(
-          1,
-          Math.max(0, (t - hinge.atProgress) / denom)
-        );
-        return {
-          x: hinge.x + (to.x - hinge.x) * localT,
-          y: hinge.y + (to.y - hinge.y) * localT,
-          z: hinge.z + (to.z - hinge.z) * localT,
-          from,
-          to,
-          song: from,
-        };
+        if (hingePt && hinge) {
+          const denom = Math.max(1e-4, 1 - hinge.atProgress);
+          const localT = Math.min(
+            1,
+            Math.max(0, (t - hinge.atProgress) / denom)
+          );
+          return {
+            x: hingePt.x + (to.x - hingePt.x) * localT,
+            y: hingePt.y + (to.y - hingePt.y) * localT,
+            z: hingePt.z + (to.z - hingePt.z) * localT,
+            from,
+            to,
+            song: from,
+          };
+        }
       }
 
       const to = byId.get(state.songIds[state.index + 1]) ?? from;
@@ -1454,7 +1486,11 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           let activeFromY = headA?.py ?? 0;
 
           if (bend && headA) {
-            const hingePts = bend.hinges.map((h) => projectAttracted(h));
+            const byWorld = new Map(
+              dotsRef.current.map((dot) => [dot.song.id, dot] as const)
+            );
+            const hingeWorlds = resolveBendHinges(bend, byWorld);
+            const hingePts = hingeWorlds.map((h) => projectAttracted(h));
             const last = hingePts[hingePts.length - 1];
             const cIndex = playbackState.songIds.indexOf(bend.toSongId);
             const dest =
@@ -2190,18 +2226,18 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               : null;
             const t = Math.min(1, Math.max(0, playbackProgressRef.current));
             if (from && state) {
-              // Place hinge D at the current playhead (no snap).
-              let hx = from.x;
-              let hy = from.y;
-              let hz = from.z;
+              // Parametric hinge: D = lerp(A, B, fraction) so it tracks physics.
               const now = performance.now();
               const existing = pathBendRef.current;
+              let forkPos = { x: from.x, y: from.y, z: from.z };
               if (
                 existing &&
                 existing.fromSongId === from.song.id &&
                 existing.hinges.length > 0
               ) {
                 const last = existing.hinges[existing.hinges.length - 1];
+                const resolved = resolveBendHinges(existing, byId);
+                const lastPt = resolved[resolved.length - 1];
                 const dest =
                   byId.get(existing.toSongId) ?? oldNext ?? from;
                 const denom = Math.max(1e-4, 1 - last.atProgress);
@@ -2209,35 +2245,53 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
                   1,
                   Math.max(0, (t - last.atProgress) / denom)
                 );
-                hx = last.x + (dest.x - last.x) * localT;
-                hy = last.y + (dest.y - last.y) * localT;
-                hz = last.z + (dest.z - last.z) * localT;
+                if (lastPt) {
+                  forkPos = {
+                    x: lastPt.x + (dest.x - lastPt.x) * localT,
+                    y: lastPt.y + (dest.y - lastPt.y) * localT,
+                    z: lastPt.z + (dest.z - lastPt.z) * localT,
+                  };
+                }
                 pathBendRef.current = {
                   fromSongId: from.song.id,
                   toSongId: nearbyId,
                   hinges: [
                     ...existing.hinges,
-                    { x: hx, y: hy, z: hz, atProgress: t, bornAt: now },
+                    {
+                      fromId: null,
+                      toId: existing.toSongId,
+                      fraction: localT,
+                      atProgress: t,
+                      bornAt: now,
+                    },
                   ],
                 };
               } else {
-                const to = oldNext ?? from;
-                hx = from.x + (to.x - from.x) * t;
-                hy = from.y + (to.y - from.y) * t;
-                hz = from.z + (to.z - from.z) * t;
+                const alongTo = oldNext ?? from;
+                forkPos = {
+                  x: from.x + (alongTo.x - from.x) * t,
+                  y: from.y + (alongTo.y - from.y) * t,
+                  z: from.z + (alongTo.z - from.z) * t,
+                };
                 pathBendRef.current = {
                   fromSongId: from.song.id,
                   toSongId: nearbyId,
                   hinges: [
-                    { x: hx, y: hy, z: hz, atProgress: t, bornAt: now },
+                    {
+                      fromId: from.song.id,
+                      toId: alongTo.song.id,
+                      fraction: t,
+                      atProgress: t,
+                      bornAt: now,
+                    },
                   ],
                 };
               }
 
               forksRef.current.push({
-                x: hx,
-                y: hy,
-                z: hz,
+                x: forkPos.x,
+                y: forkPos.y,
+                z: forkPos.z,
                 oldNextId: oldNext?.song.id ?? null,
                 newNextId: nearbyId,
                 bornAt: now,
