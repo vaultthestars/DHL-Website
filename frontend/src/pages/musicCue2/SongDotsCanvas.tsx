@@ -3,6 +3,7 @@ import {
   clusterCentroid,
   projectWorld3d,
   sech,
+  unprojectWorld3d,
 } from "./clusterPhysics";
 import { hitTestDraggableCluster2d, WORLD_CENTER } from "./layout";
 import { MUSIC_CUE_2_PALETTE_RGB } from "./palette";
@@ -451,6 +452,8 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   const nearbyHitsRef = useRef<NearbyHit[]>([]);
   const forksRef = useRef<QueueForkVisual[]>([]);
   const pathBendRef = useRef<PathBend | null>(null);
+  /** Camera-space depth of the 3D draw plane (locked by the first queued song). */
+  const drawPlaneDepthRef = useRef<number | null>(null);
 
   const onClusterMoveRef = useRef(onClusterMove);
   const onClusterDragStartRef = useRef(onClusterDragStart);
@@ -627,6 +630,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
 
   const setDrawing = (next: boolean) => {
     drawingRef.current = next;
+    if (!next) {
+      drawPlaneDepthRef.current = null;
+    }
     onDrawingChangeRef.current(next);
   };
 
@@ -959,29 +965,106 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
       },
       cursorX: number,
       cursorY: number,
-      radius: number
+      radius: number,
+      cssW: number,
+      cssH: number
     ) => {
       if (radius < 2) {
         return;
       }
-      const r2 = radius * radius;
       let changed = false;
       const next = queueIdsRef.current.slice();
       const seen = new Set(next);
-      for (const dot of dotsRef.current) {
-        if (seen.has(dot.song.id)) {
-          continue;
+      const mode = viewModeRef.current;
+
+      if (mode === "3d") {
+        // Lock a camera-parallel plane through the first song, then pick with a
+        // world-space sphere around the brush on that plane — cuts depth scatter.
+        const v3 = view3dRef.current;
+        const origin = origin3dCacheRef.current;
+        const opts = {
+          yaw: v3.yaw,
+          pitch: v3.pitch,
+          scale: v3.scale,
+          originX: origin.x,
+          originY: origin.y,
+          originZ: origin.z,
+          width: cssW,
+          height: cssH,
+        };
+
+        if (next.length === 0) {
+          const r2 = radius * radius;
+          let best: (typeof dotsRef.current)[number] | null = null;
+          let bestD = r2;
+          for (const dot of dotsRef.current) {
+            const sp = project(dot);
+            const d2 =
+              (sp.px - cursorX) * (sp.px - cursorX) +
+              (sp.py - cursorY) * (sp.py - cursorY);
+            if (d2 <= bestD) {
+              bestD = d2;
+              best = dot;
+            }
+          }
+          if (best) {
+            next.push(best.song.id);
+            drawPlaneDepthRef.current = project(best).depth;
+            changed = true;
+          }
+        } else {
+          if (drawPlaneDepthRef.current == null) {
+            const first = dotsRef.current.find(
+              (dot) => dot.song.id === next[0]
+            );
+            if (first) {
+              drawPlaneDepthRef.current = project(first).depth;
+            }
+          }
+          const planeDepth = drawPlaneDepthRef.current;
+          if (planeDepth != null && v3.scale > 1e-6) {
+            const center = unprojectWorld3d(
+              cursorX,
+              cursorY,
+              planeDepth,
+              opts
+            );
+            const worldR = radius / v3.scale;
+            const worldR2 = worldR * worldR;
+            for (const dot of dotsRef.current) {
+              if (seen.has(dot.song.id)) {
+                continue;
+              }
+              const d2 =
+                (dot.x - center.x) * (dot.x - center.x) +
+                (dot.y - center.y) * (dot.y - center.y) +
+                (dot.z - center.z) * (dot.z - center.z);
+              if (d2 <= worldR2) {
+                next.push(dot.song.id);
+                seen.add(dot.song.id);
+                changed = true;
+              }
+            }
+          }
         }
-        const sp = project(dot);
-        const d2 =
-          (sp.px - cursorX) * (sp.px - cursorX) +
-          (sp.py - cursorY) * (sp.py - cursorY);
-        if (d2 <= r2) {
-          next.push(dot.song.id);
-          seen.add(dot.song.id);
-          changed = true;
+      } else {
+        const r2 = radius * radius;
+        for (const dot of dotsRef.current) {
+          if (seen.has(dot.song.id)) {
+            continue;
+          }
+          const sp = project(dot);
+          const d2 =
+            (sp.px - cursorX) * (sp.px - cursorX) +
+            (sp.py - cursorY) * (sp.py - cursorY);
+          if (d2 <= r2) {
+            next.push(dot.song.id);
+            seen.add(dot.song.id);
+            changed = true;
+          }
         }
       }
+
       if (changed) {
         queueIdsRef.current = next;
         onQueueChangeRef.current(next);
@@ -1062,7 +1145,14 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           : Math.max(4, radius * v3.scale);
 
       if (drawing && cursor) {
-        collectNearCursor(project, cursor.x, cursor.y, brushRef.current.radius);
+        collectNearCursor(
+          project,
+          cursor.x,
+          cursor.y,
+          brushRef.current.radius,
+          cssW,
+          cssH
+        );
       }
 
       // Single-membership songs paint with their cluster; multi-membership
@@ -2198,6 +2288,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             queueIdsRef.current = [];
             pathBendRef.current = null;
             forksRef.current = [];
+            drawPlaneDepthRef.current = null;
             onQueueChangeRef.current([]);
             brushRef.current = {
               radius: 0,

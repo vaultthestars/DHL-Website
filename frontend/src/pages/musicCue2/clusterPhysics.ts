@@ -186,6 +186,35 @@ export function projectWorld3d(
   };
 }
 
+/** Inverse of projectWorld3d for a fixed camera-space depth (parallel draw plane). */
+export function unprojectWorld3d(
+  px: number,
+  py: number,
+  depth: number,
+  opts: {
+    yaw: number;
+    pitch: number;
+    scale: number;
+    originX: number;
+    originY: number;
+    originZ: number;
+    width: number;
+    height: number;
+  }
+): { x: number; y: number; z: number } {
+  const cam = {
+    x: (px - opts.width * 0.5) / opts.scale,
+    y: (opts.height * 0.5 - py) / opts.scale,
+    z: depth,
+  };
+  const local = rotateY(rotateX(cam, -opts.pitch), -opts.yaw);
+  return {
+    x: local.x + opts.originX,
+    y: local.y + opts.originY,
+    z: local.z + opts.originZ,
+  };
+}
+
 export function clusterCentroid(
   nodes: ClusterNode[]
 ): { x: number; y: number; z: number } {
