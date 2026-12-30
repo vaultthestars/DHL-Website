@@ -87,6 +87,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const progressTimerRef = useRef<number | null>(null);
   const clustersRef = useRef<ClusterNode[]>([]);
   const draggingIdsRef = useRef<Set<string>>(new Set());
+  const queueUndoRef = useRef<Array<{ songId: string; index: number }>>([]);
   const viewModeRef = useRef<ViewMode>(viewMode);
   const clusterModeRef = useRef<ClusterMode>(clusterMode);
   const playbackRef = useRef<QueuePlayback | null>(null);
@@ -572,6 +573,97 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     [handlePlayQueue]
   );
 
+  const syncQueuePlaylistQuietly = useCallback(
+    (ids: string[]) => {
+      const current = playbackRef.current;
+      if (!current?.spotifySync || !status?.connected || ids.length === 0) {
+        return;
+      }
+      void syncSpotifyCuePlaylist(ids).catch((error) => {
+        setMessage(
+          error instanceof Error
+            ? `${error.message} · queue updated locally`
+            : "Queue updated locally (Spotify sync failed)."
+        );
+      });
+    },
+    [status?.connected]
+  );
+
+  /** Apply a new queue id list, keeping playback index coherent. */
+  const commitQueueIds = useCallback(
+    (
+      ids: string[],
+      opts?: {
+        preferPlayingId?: string | null;
+        restartCurrent?: boolean;
+        message?: string;
+      }
+    ) => {
+      queueSongIdsRef.current = ids;
+      setQueueSongIds(ids);
+
+      const current = playbackRef.current;
+      if (!current) {
+        if (opts?.message) {
+          setMessage(opts.message);
+        }
+        return;
+      }
+
+      if (ids.length === 0) {
+        playbackRef.current = null;
+        setPlayback(null);
+        setPlaybackProgress(0);
+        spotifyTrackRef.current = { persistentId: null, cueIndex: -1 };
+        if (opts?.message) {
+          setMessage(opts.message);
+        }
+        return;
+      }
+
+      const preferId = opts?.preferPlayingId ?? current.songIds[current.index];
+      let nextIndex = preferId ? ids.indexOf(preferId) : -1;
+      if (nextIndex < 0) {
+        nextIndex = Math.min(current.index, ids.length - 1);
+      }
+      const nextId = ids[nextIndex];
+      const switchedTrack = nextId !== current.songIds[current.index];
+      const nextPlayback: QueuePlayback = {
+        ...current,
+        songIds: ids,
+        index: nextIndex,
+        songStartedAt:
+          switchedTrack || opts?.restartCurrent
+            ? performance.now()
+            : current.songStartedAt,
+      };
+      playbackRef.current = nextPlayback;
+      setPlayback(nextPlayback);
+      spotifyTrackRef.current = {
+        persistentId: nextId,
+        cueIndex: nextIndex,
+      };
+      if (switchedTrack || opts?.restartCurrent) {
+        setPlaybackProgress(0);
+      }
+      if (opts?.message) {
+        setMessage(opts.message);
+      }
+
+      if (current.spotifySync && status?.connected) {
+        if (switchedTrack) {
+          void playSpotifyCue(ids, nextIndex).catch(() => {
+            syncQueuePlaylistQuietly(ids);
+          });
+        } else {
+          syncQueuePlaylistQuietly(ids);
+        }
+      }
+    },
+    [status?.connected, syncQueuePlaylistQuietly]
+  );
+
   /** Insert a song right after the current track without interrupting playback. */
   const handleInsertNext = useCallback(
     (songId: string) => {
@@ -591,35 +683,83 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
       }
       ids.splice(playIdx + 1, 0, songId);
 
-      const nextPlayback: QueuePlayback = {
-        ...current,
-        songIds: ids,
-        index: playIdx,
-      };
-      queueSongIdsRef.current = ids;
-      setQueueSongIds(ids);
-      playbackRef.current = nextPlayback;
-      setPlayback(nextPlayback);
-      spotifyTrackRef.current = {
-        persistentId: playingId,
-        cueIndex: playIdx,
-      };
-
       const title = songByIdRef.current.get(songId)?.title || "track";
-      setMessage(`Next up · ${title}`);
-
-      if (current.spotifySync && status?.connected) {
-        void syncSpotifyCuePlaylist(ids).catch((error) => {
-          setMessage(
-            error instanceof Error
-              ? `${error.message} · queue updated locally`
-              : "Queue updated locally (Spotify sync failed)."
-          );
-        });
-      }
+      commitQueueIds(ids, {
+        preferPlayingId: playingId,
+        message: `Next up · ${title}`,
+      });
     },
-    [status?.connected]
+    [commitQueueIds]
   );
+
+  const handleRemoveQueueTrack = useCallback(
+    (index: number) => {
+      const ids = queueSongIdsRef.current.slice();
+      if (index < 0 || index >= ids.length) {
+        return;
+      }
+      const [removedId] = ids.splice(index, 1);
+      queueUndoRef.current.push({ songId: removedId, index });
+      const title = songByIdRef.current.get(removedId)?.title || "track";
+      const playingId = playbackRef.current?.songIds[playbackRef.current.index];
+      const removedCurrent = Boolean(playingId && removedId === playingId);
+      commitQueueIds(ids, {
+        preferPlayingId: removedCurrent ? null : playingId,
+        restartCurrent: removedCurrent,
+        message: ids.length
+          ? `Removed · ${title}`
+          : `Removed · ${title} · queue cleared`,
+      });
+    },
+    [commitQueueIds]
+  );
+
+  const handleUndoQueueRemove = useCallback(() => {
+    const entry = queueUndoRef.current.pop();
+    if (!entry) {
+      return;
+    }
+    const ids = queueSongIdsRef.current.slice();
+    const at = Math.max(0, Math.min(entry.index, ids.length));
+    ids.splice(at, 0, entry.songId);
+    const playingId = playbackRef.current?.songIds[playbackRef.current.index];
+    const title = songByIdRef.current.get(entry.songId)?.title || "track";
+    commitQueueIds(ids, {
+      preferPlayingId: playingId ?? null,
+      message: `Restored · ${title}`,
+    });
+  }, [commitQueueIds]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) {
+        return;
+      }
+      if (event.key !== "z" && event.key !== "Z") {
+        return;
+      }
+      if (event.shiftKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (queueUndoRef.current.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      handleUndoQueueRemove();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleUndoQueueRemove]);
 
   // Starting a new draw clears the queue — stop any running playback too.
   useEffect(() => {
@@ -1031,7 +1171,12 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
             setHoverPos({ x: clientX - rect.left, y: clientY - rect.top });
           }}
           onSelect={setSelectedId}
-          onQueueChange={setQueueSongIds}
+          onQueueChange={(ids) => {
+            if (ids.length === 0) {
+              queueUndoRef.current = [];
+            }
+            setQueueSongIds(ids);
+          }}
           onDrawingChange={setDrawingQueue}
           onPlayQueue={(ids) => {
             void handlePlayQueue(ids);
@@ -1060,6 +1205,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           activeProgress={playback ? playbackProgress : -1}
           autoFollow={Boolean(playback?.autoFollow)}
           onSelectTrack={handleSelectQueueTrack}
+          onRemoveTrack={handleRemoveQueueTrack}
         />
 
         {songs.length === 0 ? (

@@ -67,6 +67,26 @@ const BRUSH_RADIUS = 40;
 const BRUSH_OVERSHOOT = 45;
 const PLAY_BTN_RADIUS = 26;
 const PLAYBACK_ZOOM_2D = 160;
+/** Slow loop through the Music Cue palette for the play-queue chrome. */
+const PLAY_BTN_PALETTE_CYCLE_MS = 9000;
+
+function paletteRgbAtTime(nowMs: number): [number, number, number] {
+  const n = MUSIC_CUE_2_PALETTE_RGB.length;
+  if (n === 0) {
+    return [255, 255, 255];
+  }
+  const t = (nowMs / PLAY_BTN_PALETTE_CYCLE_MS) % n;
+  const i0 = Math.floor(t) % n;
+  const i1 = (i0 + 1) % n;
+  const f = t - Math.floor(t);
+  const a = MUSIC_CUE_2_PALETTE_RGB[i0];
+  const b = MUSIC_CUE_2_PALETTE_RGB[i1];
+  return [
+    a[0] + (b[0] - a[0]) * f,
+    a[1] + (b[1] - a[1]) * f,
+    a[2] + (b[2] - a[2]) * f,
+  ];
+}
 
 /** Desaturate + darken song dots so an active queue line reads clearly. */
 function muteSongRgb(
@@ -1630,6 +1650,10 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           const tailW = Math.max(7, r * 0.28);
           const tipX = play.anchorX;
           const tipY = play.anchorY - 3;
+          const [pr, pg, pb] = paletteRgbAtTime(performance.now());
+          const accent = `rgba(${Math.round(pr)},${Math.round(pg)},${Math.round(pb)},0.95)`;
+          const accentSoft = `rgba(${Math.round(pr)},${Math.round(pg)},${Math.round(pb)},0.88)`;
+
           overlayCtx.beginPath();
           overlayCtx.moveTo(cx - tailW, cy + r * 0.72);
           overlayCtx.lineTo(tipX, tipY);
@@ -1637,7 +1661,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.closePath();
           overlayCtx.fillStyle = "rgba(0,0,0,0.88)";
           overlayCtx.fill();
-          overlayCtx.strokeStyle = "rgba(255,255,255,0.9)";
+          overlayCtx.strokeStyle = accent;
           overlayCtx.lineWidth = 1.2;
           overlayCtx.stroke();
 
@@ -1645,8 +1669,8 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.arc(cx, cy, r, 0, Math.PI * 2);
           overlayCtx.fillStyle = "rgba(0,0,0,0.92)";
           overlayCtx.fill();
-          overlayCtx.strokeStyle = "rgba(255,255,255,0.95)";
-          overlayCtx.lineWidth = 1.4;
+          overlayCtx.strokeStyle = accent;
+          overlayCtx.lineWidth = 1.6;
           overlayCtx.stroke();
 
           const tri = r * 0.38;
@@ -1655,15 +1679,15 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.lineTo(cx - tri * 0.35, cy + tri * 0.55);
           overlayCtx.lineTo(cx + tri * 0.7, cy);
           overlayCtx.closePath();
-          overlayCtx.fillStyle = "rgba(255,255,255,0.95)";
+          overlayCtx.fillStyle = accent;
           overlayCtx.fill();
 
           overlayCtx.font =
-            "600 8px Helvetica Neue, Helvetica, Arial, sans-serif";
+            "700 12px Helvetica Neue, Helvetica, Arial, sans-serif";
           overlayCtx.textAlign = "center";
           overlayCtx.textBaseline = "bottom";
-          overlayCtx.fillStyle = "rgba(255,255,255,0.88)";
-          overlayCtx.fillText("PLAY QUEUE", cx, cy - r - 6);
+          overlayCtx.fillStyle = accentSoft;
+          overlayCtx.fillText("PLAY QUEUE", cx, cy - r - 8);
         }
       }
     };

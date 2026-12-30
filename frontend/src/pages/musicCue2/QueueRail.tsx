@@ -9,6 +9,7 @@ type QueueRailProps = {
   /** When true, advancing tracks scrolls the active song to the top. */
   autoFollow?: boolean;
   onSelectTrack?: (index: number) => void;
+  onRemoveTrack?: (index: number) => void;
 };
 
 const MOBILE_MQ = "(max-width: 720px)";
@@ -30,6 +31,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   activeProgress,
   autoFollow = false,
   onSelectTrack,
+  onRemoveTrack,
 }) => {
   const [visibleSongs, setVisibleSongs] = useState<MusicCue2Song[]>([]);
   const [exiting, setExiting] = useState(false);
@@ -45,7 +47,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollAnimRef = useRef(0);
   const prevActiveIndexRef = useRef(-1);
-  const trackRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const trackRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   useEffect(() => {
     visibleRef.current = visibleSongs;
@@ -209,10 +211,10 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                 ? Math.min(1, Math.max(0, activeProgress))
                 : 0;
               const clickable = Boolean(onSelectTrack);
+              const removable = Boolean(onRemoveTrack);
               return (
-                <button
-                  key={song.id}
-                  type="button"
+                <div
+                  key={`${song.id}:${index}`}
                   ref={(node) => {
                     if (node) {
                       trackRefs.current.set(index, node);
@@ -223,8 +225,6 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                   className={`music-cue-2__queue-card music-cue-2__queue-card--track${
                     isActive ? " is-playing" : ""
                   }${clickable ? " is-clickable" : ""}`}
-                  onClick={() => onSelectTrack?.(index)}
-                  disabled={!clickable}
                 >
                   {isActive ? (
                     <div
@@ -232,16 +232,38 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                       style={{ width: `${fill * 100}%` }}
                     />
                   ) : null}
-                  <p className="music-cue-2__queue-title">
-                    {song.title || "Untitled"}
-                  </p>
-                  <p className="music-cue-2__queue-artist">
-                    {song.artist || "Unknown artist"}
-                  </p>
-                  <p className="music-cue-2__queue-duration">
-                    {formatDuration(song.durationMs)}
-                  </p>
-                </button>
+                  <button
+                    type="button"
+                    className="music-cue-2__queue-track-main"
+                    onClick={() => onSelectTrack?.(index)}
+                    disabled={!clickable}
+                    aria-label={`Play ${song.title || "track"}`}
+                  >
+                    <p className="music-cue-2__queue-title">
+                      {song.title || "Untitled"}
+                    </p>
+                    <p className="music-cue-2__queue-artist">
+                      {song.artist || "Unknown artist"}
+                    </p>
+                    <p className="music-cue-2__queue-duration">
+                      {formatDuration(song.durationMs)}
+                    </p>
+                  </button>
+                  {removable ? (
+                    <button
+                      type="button"
+                      className="music-cue-2__queue-remove"
+                      aria-label={`Remove ${song.title || "track"} from queue`}
+                      title="Remove from queue"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRemoveTrack?.(index);
+                      }}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </div>
               );
             })}
           </div>
