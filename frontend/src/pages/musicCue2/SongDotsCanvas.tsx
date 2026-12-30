@@ -482,6 +482,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   const pathBendRef = useRef<PathBend | null>(null);
   /** Camera-space depth of the 3D draw plane (locked by the first queued song). */
   const drawPlaneDepthRef = useRef<number | null>(null);
+  /** Track immediate-next changes so deleting B while A→B mid-flight can bend to C. */
+  const prevPlayingIdRef = useRef<string | null>(null);
+  const prevNextIdRef = useRef<string | null>(null);
 
   const onClusterMoveRef = useRef(onClusterMove);
   const onClusterDragStartRef = useRef(onClusterDragStart);
@@ -526,6 +529,114 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
     playbackProgress,
     nearbySongsEnabled,
   ]);
+
+  // If the immediate next song is removed/replaced mid-segment, plant a hinge at
+  // the playhead (A→oldNext) and retarget toward the new next — same idea as nearby.
+  // Deleting a later song (not immediate next) needs no bend; the polyline just rejoins.
+  useEffect(() => {
+    const state = playback;
+    if (!state || drawingRef.current) {
+      if (!state) {
+        prevPlayingIdRef.current = null;
+        prevNextIdRef.current = null;
+      }
+      return;
+    }
+
+    const playingId = state.songIds[state.index] ?? null;
+    const nextId = state.songIds[state.index + 1] ?? null;
+    const prevPlaying = prevPlayingIdRef.current;
+    const prevNext = prevNextIdRef.current;
+    const t = Math.min(1, Math.max(0, playbackProgressRef.current));
+
+    if (
+      playingId &&
+      prevPlaying === playingId &&
+      prevNext &&
+      prevNext !== nextId &&
+      t > 0.02 &&
+      t < 0.98
+    ) {
+      const byId = new Map(
+        dotsRef.current.map((dot) => [dot.song.id, dot] as const)
+      );
+      const from = byId.get(playingId);
+      const oldAlong = byId.get(prevNext);
+      if (from && oldAlong) {
+        const now = performance.now();
+        const existing = pathBendRef.current;
+        let forkPos = {
+          x: from.x + (oldAlong.x - from.x) * t,
+          y: from.y + (oldAlong.y - from.y) * t,
+          z: from.z + (oldAlong.z - from.z) * t,
+        };
+
+        if (
+          existing &&
+          existing.fromSongId === playingId &&
+          existing.hinges.length > 0
+        ) {
+          const last = existing.hinges[existing.hinges.length - 1];
+          const resolved = resolveBendHinges(existing, byId);
+          const lastPt = resolved[resolved.length - 1];
+          const dest = byId.get(existing.toSongId) ?? oldAlong;
+          const denom = Math.max(1e-4, 1 - last.atProgress);
+          const localT = Math.min(
+            1,
+            Math.max(0, (t - last.atProgress) / denom)
+          );
+          if (lastPt) {
+            forkPos = {
+              x: lastPt.x + (dest.x - lastPt.x) * localT,
+              y: lastPt.y + (dest.y - lastPt.y) * localT,
+              z: lastPt.z + (dest.z - lastPt.z) * localT,
+            };
+          }
+          pathBendRef.current = {
+            fromSongId: playingId,
+            toSongId: nextId ?? playingId,
+            hinges: [
+              ...existing.hinges,
+              {
+                fromId: null,
+                toId: existing.toSongId,
+                fraction: localT,
+                atProgress: t,
+                bornAt: now,
+              },
+            ],
+          };
+        } else {
+          pathBendRef.current = {
+            fromSongId: playingId,
+            toSongId: nextId ?? playingId,
+            hinges: [
+              {
+                fromId: playingId,
+                toId: prevNext,
+                fraction: t,
+                atProgress: t,
+                bornAt: now,
+              },
+            ],
+          };
+        }
+
+        forksRef.current.push({
+          x: forkPos.x,
+          y: forkPos.y,
+          z: forkPos.z,
+          oldNextId: prevNext,
+          newNextId: nextId,
+          bornAt: now,
+        });
+        needsDrawRef.current = true;
+      }
+    }
+
+    prevPlayingIdRef.current = playingId;
+    prevNextIdRef.current = nextId;
+  }, [playback, queueSongIds]);
 
   const hidePlayButton = () => {
     const play = playBtnRef.current;
@@ -887,11 +998,22 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         const hingeWorlds = resolveBendHinges(activeBend, byId);
         const hingePt = hingeWorlds[hingeWorlds.length - 1];
         const hinge = activeBend.hinges[activeBend.hinges.length - 1];
-        const to =
-          byId.get(activeBend.toSongId) ??
-          byId.get(state.songIds[state.index + 1]) ??
-          from;
         if (hingePt && hinge) {
+          // No remaining next after a delete — hold at D for the rest of the song.
+          if (activeBend.toSongId === activeBend.fromSongId) {
+            return {
+              x: hingePt.x,
+              y: hingePt.y,
+              z: hingePt.z,
+              from,
+              to: from,
+              song: from,
+            };
+          }
+          const to =
+            byId.get(activeBend.toSongId) ??
+            byId.get(state.songIds[state.index + 1]) ??
+            from;
           const denom = Math.max(1e-4, 1 - hinge.atProgress);
           const localT = Math.min(
             1,
@@ -1492,16 +1614,22 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             const hingeWorlds = resolveBendHinges(bend, byWorld);
             const hingePts = hingeWorlds.map((h) => projectAttracted(h));
             const last = hingePts[hingePts.length - 1];
-            const cIndex = playbackState.songIds.indexOf(bend.toSongId);
-            const dest =
-              (cIndex >= 0 ? queuePts[cIndex] : null) || headB;
-            const afterC = cIndex >= 0 ? queuePts[cIndex + 1] ?? null : null;
+            const holdAtHinge = bend.toSongId === bend.fromSongId;
+            const cIndex = holdAtHinge
+              ? -1
+              : playbackState.songIds.indexOf(bend.toSongId);
+            const dest = holdAtHinge
+              ? last
+              : (cIndex >= 0 ? queuePts[cIndex] : null) || headB;
+            const afterC =
+              !holdAtHinge && cIndex >= 0
+                ? queuePts[cIndex + 1] ?? null
+                : null;
             const hinge = bend.hinges[bend.hinges.length - 1];
             const denom = Math.max(1e-4, 1 - hinge.atProgress);
-            const localT = Math.min(
-              1,
-              Math.max(0, (t - hinge.atProgress) / denom)
-            );
+            const localT = holdAtHinge
+              ? 1
+              : Math.min(1, Math.max(0, (t - hinge.atProgress) / denom));
             const fadeIn = smoothstep01(
               (performance.now() - hinge.bornAt) / BEND_FADE_IN_MS
             );
