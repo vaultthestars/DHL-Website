@@ -66,7 +66,7 @@ type PathBend = {
   hinges: Array<{ x: number; y: number; z: number; atProgress: number }>;
 };
 
-const NEARBY_COUNT = 6;
+const NEARBY_COUNT = 5;
 const NEARBY_EDGE_PAD = 26;
 const FORK_VISUAL_MS = 2800;
 
@@ -1649,14 +1649,14 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         !drawing
       ) {
         const head = worldPlayhead();
-        const currentId = playbackState.songIds[playbackState.index] ?? null;
+        const queuedIds = new Set(queueIdsRef.current);
         const origin = head ?? {
           x: WORLD_CENTER,
           y: WORLD_CENTER,
           z: 0,
         };
         const ranked = dotsRef.current
-          .filter((dot) => dot.song.id !== currentId)
+          .filter((dot) => !queuedIds.has(dot.song.id))
           .map((dot) => ({
             dot,
             dist: Math.hypot(
@@ -1683,23 +1683,51 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
 
         for (const { dot } of ranked) {
           const sp = projectAttracted(dot);
-          const edge = rayToViewportEdge(
-            ox,
-            oy,
-            sp.px,
-            sp.py,
-            edgeBounds
-          );
-          if (!edge) {
-            continue;
+          const inView =
+            sp.px >= edgeBounds.left &&
+            sp.px <= edgeBounds.right &&
+            sp.py >= edgeBounds.top &&
+            sp.py <= edgeBounds.bottom;
+
+          let tipX: number;
+          let tipY: number;
+          let ang: number;
+          let lx: number;
+          let ly: number;
+
+          if (inView) {
+            // Pin to the song node once it's on-screen.
+            tipX = sp.px;
+            tipY = sp.py;
+            ang = Math.atan2(sp.py - oy, sp.px - ox);
+            if (!Number.isFinite(ang)) {
+              ang = -Math.PI / 2;
+            }
+            lx = tipX;
+            ly = tipY - 18;
+          } else {
+            const edge = rayToViewportEdge(
+              ox,
+              oy,
+              sp.px,
+              sp.py,
+              edgeBounds
+            );
+            if (!edge) {
+              continue;
+            }
+            tipX = edge.x;
+            tipY = edge.y;
+            ang = edge.angle;
+            // Label sits just inside the edge, back along the ray.
+            lx = tipX - Math.cos(ang) * 22;
+            ly = tipY - Math.sin(ang) * 22;
           }
+
           const label =
             (dot.song.title || "Untitled").length > 22
               ? `${(dot.song.title || "Untitled").slice(0, 21)}…`
               : dot.song.title || "Untitled";
-          const ang = edge.angle;
-          const tipX = edge.x;
-          const tipY = edge.y;
           const backX = tipX - Math.cos(ang) * 14;
           const backY = tipY - Math.sin(ang) * 14;
           const leftX = backX + Math.cos(ang + Math.PI / 2) * 7;
@@ -1718,9 +1746,6 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.lineWidth = 1.1;
           overlayCtx.stroke();
 
-          // Label sits just inside the edge, back along the ray.
-          const lx = tipX - Math.cos(ang) * 22;
-          const ly = tipY - Math.sin(ang) * 22;
           overlayCtx.font =
             "600 10px Helvetica Neue, Helvetica, Arial, sans-serif";
           overlayCtx.textAlign = "center";
