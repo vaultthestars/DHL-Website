@@ -247,6 +247,10 @@
   padding: 0.35rem 0.65rem 0.4rem;
   color: var(--mc2-text);
   overflow: hidden;
+}
+
+/* Brand-new picks during drawing fly in; deletes just collapse upward. */
+.music-cue-2__queue-card--track.is-new {
   animation: mc2-queue-fly-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -334,6 +338,7 @@
   background: rgba(0, 0, 0, 0.9);
   padding-top: 0.45rem;
   padding-bottom: 0.45rem;
+  animation: mc2-queue-fly-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .music-cue-2__queue-count {

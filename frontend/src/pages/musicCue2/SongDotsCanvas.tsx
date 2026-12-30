@@ -59,6 +59,13 @@ type QueueForkVisual = {
   bornAt: number;
 };
 
+/** Detour while the current song still plays: A ── D ── C instead of snapping A→C. */
+type PathBend = {
+  fromSongId: string;
+  toSongId: string;
+  hinges: Array<{ x: number; y: number; z: number; atProgress: number }>;
+};
+
 const NEARBY_COUNT = 6;
 const NEARBY_EDGE_PAD = 26;
 const FORK_VISUAL_MS = 2800;
@@ -67,26 +74,6 @@ const BRUSH_RADIUS = 40;
 const BRUSH_OVERSHOOT = 45;
 const PLAY_BTN_RADIUS = 26;
 const PLAYBACK_ZOOM_2D = 160;
-/** Slow loop through the Music Cue palette for the play-queue chrome. */
-const PLAY_BTN_PALETTE_CYCLE_MS = 9000;
-
-function paletteRgbAtTime(nowMs: number): [number, number, number] {
-  const n = MUSIC_CUE_2_PALETTE_RGB.length;
-  if (n === 0) {
-    return [255, 255, 255];
-  }
-  const t = (nowMs / PLAY_BTN_PALETTE_CYCLE_MS) % n;
-  const i0 = Math.floor(t) % n;
-  const i1 = (i0 + 1) % n;
-  const f = t - Math.floor(t);
-  const a = MUSIC_CUE_2_PALETTE_RGB[i0];
-  const b = MUSIC_CUE_2_PALETTE_RGB[i1];
-  return [
-    a[0] + (b[0] - a[0]) * f,
-    a[1] + (b[1] - a[1]) * f,
-    a[2] + (b[2] - a[2]) * f,
-  ];
-}
 
 /** Desaturate + darken song dots so an active queue line reads clearly. */
 function muteSongRgb(
@@ -240,14 +227,59 @@ function screenFromWorld2d(
   };
 }
 
+type EdgeBounds = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
+
+/**
+ * Clip box for nearby arrows. When the tracklist is expanded, its left edge
+ * becomes the right bound so arrows aren't buried under the queue rail.
+ */
+function nearbyEdgeBounds(
+  canvas: HTMLCanvasElement,
+  cssW: number,
+  cssH: number,
+  pad: number
+): EdgeBounds {
+  const bounds: EdgeBounds = {
+    left: pad,
+    top: pad,
+    right: cssW - pad,
+    bottom: cssH - pad,
+  };
+  const queue = document.querySelector(
+    ".music-cue-2__queue"
+  ) as HTMLElement | null;
+  if (
+    !queue ||
+    queue.classList.contains("is-exiting") ||
+    queue.classList.contains("is-collapsed")
+  ) {
+    return bounds;
+  }
+  const canvasRect = canvas.getBoundingClientRect();
+  const queueRect = queue.getBoundingClientRect();
+  if (queueRect.width < 8 || queueRect.height < 8) {
+    return bounds;
+  }
+  const queueLeftLocal = queueRect.left - canvasRect.left;
+  // Keep a little gap between arrow tips and the tracklist.
+  const clippedRight = queueLeftLocal - 10;
+  if (clippedRight > bounds.left + 40) {
+    bounds.right = Math.min(bounds.right, clippedRight);
+  }
+  return bounds;
+}
+
 function rayToViewportEdge(
   ox: number,
   oy: number,
   tx: number,
   ty: number,
-  width: number,
-  height: number,
-  pad: number
+  bounds: EdgeBounds
 ): { x: number; y: number; angle: number } | null {
   let dx = tx - ox;
   let dy = ty - oy;
@@ -259,14 +291,14 @@ function rayToViewportEdge(
   dy /= len;
   let tMax = Infinity;
   if (dx > 1e-8) {
-    tMax = Math.min(tMax, (width - pad - ox) / dx);
+    tMax = Math.min(tMax, (bounds.right - ox) / dx);
   } else if (dx < -1e-8) {
-    tMax = Math.min(tMax, (pad - ox) / dx);
+    tMax = Math.min(tMax, (bounds.left - ox) / dx);
   }
   if (dy > 1e-8) {
-    tMax = Math.min(tMax, (height - pad - oy) / dy);
+    tMax = Math.min(tMax, (bounds.bottom - oy) / dy);
   } else if (dy < -1e-8) {
-    tMax = Math.min(tMax, (pad - oy) / dy);
+    tMax = Math.min(tMax, (bounds.top - oy) / dy);
   }
   if (!Number.isFinite(tMax) || tMax < 0) {
     return null;
@@ -406,6 +438,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   const nearbyEnabledRef = useRef(nearbySongsEnabled);
   const nearbyHitsRef = useRef<NearbyHit[]>([]);
   const forksRef = useRef<QueueForkVisual[]>([]);
+  const pathBendRef = useRef<PathBend | null>(null);
 
   const onClusterMoveRef = useRef(onClusterMove);
   const onClusterDragStartRef = useRef(onClusterDragStart);
@@ -780,18 +813,52 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
     } | null => {
       const state = playbackRef.current;
       if (!state) {
+        pathBendRef.current = null;
         return null;
       }
       const byId = new Map(
         dotsRef.current.map((dot) => [dot.song.id, dot] as const)
       );
       const from = byId.get(state.songIds[state.index]) ?? null;
-      const to =
-        byId.get(state.songIds[state.index + 1]) ?? from;
       if (!from) {
         return null;
       }
+
       const t = playbackProgressRef.current;
+      const bend = pathBendRef.current;
+      // Bend only lasts for the song it was created on.
+      if (bend && bend.fromSongId !== from.song.id) {
+        pathBendRef.current = null;
+      }
+      const activeBend =
+        pathBendRef.current &&
+        pathBendRef.current.fromSongId === from.song.id &&
+        pathBendRef.current.hinges.length > 0
+          ? pathBendRef.current
+          : null;
+
+      if (activeBend) {
+        const hinge = activeBend.hinges[activeBend.hinges.length - 1];
+        const to =
+          byId.get(activeBend.toSongId) ??
+          byId.get(state.songIds[state.index + 1]) ??
+          from;
+        const denom = Math.max(1e-4, 1 - hinge.atProgress);
+        const localT = Math.min(
+          1,
+          Math.max(0, (t - hinge.atProgress) / denom)
+        );
+        return {
+          x: hinge.x + (to.x - hinge.x) * localT,
+          y: hinge.y + (to.y - hinge.y) * localT,
+          z: hinge.z + (to.z - hinge.z) * localT,
+          from,
+          to,
+          song: from,
+        };
+      }
+
+      const to = byId.get(state.songIds[state.index + 1]) ?? from;
       if (!to || to === from) {
         return { x: from.x, y: from.y, z: from.z, from, to: from, song: from };
       }
@@ -1270,14 +1337,77 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           const t = Math.min(1, Math.max(0, playbackT));
           const headA = queuePts[idx] ?? null;
           const headB = queuePts[Math.min(idx + 1, queuePts.length - 1)] ?? headA;
-          const hx =
-            headA && headB
-              ? headA.px + (headB.px - headA.px) * t
-              : headA?.px ?? 0;
-          const hy =
-            headA && headB
-              ? headA.py + (headB.py - headA.py) * t
-              : headA?.py ?? 0;
+          const playingId = playbackState.songIds[idx] ?? null;
+          const bend =
+            pathBendRef.current &&
+            playingId &&
+            pathBendRef.current.fromSongId === playingId &&
+            pathBendRef.current.hinges.length > 0
+              ? pathBendRef.current
+              : null;
+
+          let hx = headA?.px ?? 0;
+          let hy = headA?.py ?? 0;
+          let activeFromX = headA?.px ?? 0;
+          let activeFromY = headA?.py ?? 0;
+
+          if (bend && headA) {
+            const hingePts = bend.hinges.map((h) => projectAttracted(h));
+            const last = hingePts[hingePts.length - 1];
+            const dest =
+              (bend.toSongId &&
+                queuePts[
+                  playbackState.songIds.indexOf(bend.toSongId)
+                ]) ||
+              headB;
+            const hinge = bend.hinges[bend.hinges.length - 1];
+            const denom = Math.max(1e-4, 1 - hinge.atProgress);
+            const localT = Math.min(
+              1,
+              Math.max(0, (t - hinge.atProgress) / denom)
+            );
+            if (dest && last) {
+              hx = last.px + (dest.px - last.px) * localT;
+              hy = last.py + (dest.py - last.py) * localT;
+              activeFromX = last.px;
+              activeFromY = last.py;
+            }
+
+            // Completed: prior songs, then A → each hinge.
+            for (let i = 0; i < idx; i += 1) {
+              const a = queuePts[i];
+              const b = queuePts[i + 1];
+              if (!a || !b) {
+                continue;
+              }
+              strokeQueueGrad(a.px, a.py, b.px, b.py, 2.9, 0.88);
+            }
+            let prev = headA;
+            for (const hp of hingePts) {
+              strokeQueueGrad(prev.px, prev.py, hp.px, hp.py, 2.9, 0.88);
+              prev = hp;
+            }
+          } else {
+            hx =
+              headA && headB
+                ? headA.px + (headB.px - headA.px) * t
+                : headA?.px ?? 0;
+            hy =
+              headA && headB
+                ? headA.py + (headB.py - headA.py) * t
+                : headA?.py ?? 0;
+            activeFromX = headA?.px ?? 0;
+            activeFromY = headA?.py ?? 0;
+
+            for (let i = 0; i < idx; i += 1) {
+              const a = queuePts[i];
+              const b = queuePts[i + 1];
+              if (!a || !b) {
+                continue;
+              }
+              strokeQueueGrad(a.px, a.py, b.px, b.py, 2.9, 0.88);
+            }
+          }
 
           // Unplayed remainder stays white (from playhead → end).
           overlayCtx.beginPath();
@@ -1286,7 +1416,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.lineJoin = "round";
           overlayCtx.lineCap = "round";
           let remStarted = false;
-          if (headA && headB && idx < queuePts.length - 1) {
+          if (headA && idx < queuePts.length - 1) {
             overlayCtx.moveTo(hx, hy);
             remStarted = true;
             for (let i = idx + 1; i < queuePts.length; i += 1) {
@@ -1296,30 +1426,18 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
               }
               overlayCtx.lineTo(p.px, p.py);
             }
-          } else if (idx >= queuePts.length - 1) {
-            // last track — nothing unplayed
           }
           if (remStarted) {
             overlayCtx.stroke();
           }
 
-          // Completed segments stay colored.
-          for (let i = 0; i < idx; i += 1) {
-            const a = queuePts[i];
-            const b = queuePts[i + 1];
-            if (!a || !b) {
-              continue;
-            }
-            strokeQueueGrad(a.px, a.py, b.px, b.py, 2.9, 0.88);
-          }
-
           // Active playhead segment — gently pulsed.
-          if (headA && headB && idx < queuePts.length - 1) {
+          if (headA && idx < queuePts.length - 1) {
             const pulse =
               0.78 + 0.22 * Math.sin(performance.now() / 380);
             strokeQueueGrad(
-              headA.px,
-              headA.py,
+              activeFromX,
+              activeFromY,
               hx,
               hy,
               2.6 + 1.4 * pulse,
@@ -1388,10 +1506,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
       // Playhead marker + now-playing label.
       const head = worldPlayhead();
       if (playbackState && head?.from && head.to) {
-        const a = projectAttracted(head.from);
-        const b = projectAttracted(head.to);
-        const hx = a.px + (b.px - a.px) * playbackT;
-        const hy = a.py + (b.py - a.py) * playbackT;
+        const headScreen = projectAttracted(head);
+        const hx = headScreen.px;
+        const hy = headScreen.py;
         const pulse =
           0.78 + 0.22 * Math.sin(performance.now() / 380);
 
@@ -1557,6 +1674,12 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         const oy = head
           ? projectAttracted(head).py
           : cssH * 0.5;
+        const edgeBounds = nearbyEdgeBounds(
+          glCanvasRef.current ?? overlayCtx.canvas,
+          cssW,
+          cssH,
+          NEARBY_EDGE_PAD
+        );
 
         for (const { dot } of ranked) {
           const sp = projectAttracted(dot);
@@ -1565,9 +1688,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             oy,
             sp.px,
             sp.py,
-            cssW,
-            cssH,
-            NEARBY_EDGE_PAD
+            edgeBounds
           );
           if (!edge) {
             continue;
@@ -1650,10 +1771,6 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           const tailW = Math.max(7, r * 0.28);
           const tipX = play.anchorX;
           const tipY = play.anchorY - 3;
-          const [pr, pg, pb] = paletteRgbAtTime(performance.now());
-          const accent = `rgba(${Math.round(pr)},${Math.round(pg)},${Math.round(pb)},0.95)`;
-          const accentSoft = `rgba(${Math.round(pr)},${Math.round(pg)},${Math.round(pb)},0.88)`;
-
           overlayCtx.beginPath();
           overlayCtx.moveTo(cx - tailW, cy + r * 0.72);
           overlayCtx.lineTo(tipX, tipY);
@@ -1661,7 +1778,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.closePath();
           overlayCtx.fillStyle = "rgba(0,0,0,0.88)";
           overlayCtx.fill();
-          overlayCtx.strokeStyle = accent;
+          overlayCtx.strokeStyle = "rgba(255,255,255,0.9)";
           overlayCtx.lineWidth = 1.2;
           overlayCtx.stroke();
 
@@ -1669,8 +1786,8 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.arc(cx, cy, r, 0, Math.PI * 2);
           overlayCtx.fillStyle = "rgba(0,0,0,0.92)";
           overlayCtx.fill();
-          overlayCtx.strokeStyle = accent;
-          overlayCtx.lineWidth = 1.6;
+          overlayCtx.strokeStyle = "rgba(255,255,255,0.95)";
+          overlayCtx.lineWidth = 1.4;
           overlayCtx.stroke();
 
           const tri = r * 0.38;
@@ -1679,14 +1796,14 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
           overlayCtx.lineTo(cx - tri * 0.35, cy + tri * 0.55);
           overlayCtx.lineTo(cx + tri * 0.7, cy);
           overlayCtx.closePath();
-          overlayCtx.fillStyle = accent;
+          overlayCtx.fillStyle = "rgba(255,255,255,0.95)";
           overlayCtx.fill();
 
           overlayCtx.font =
             "700 12px Helvetica Neue, Helvetica, Arial, sans-serif";
           overlayCtx.textAlign = "center";
           overlayCtx.textBaseline = "bottom";
-          overlayCtx.fillStyle = accentSoft;
+          overlayCtx.fillStyle = "rgba(255,255,255,0.88)";
           overlayCtx.fillText("PLAY QUEUE", cx, cy - r - 8);
         }
       }
@@ -1871,13 +1988,53 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             const oldNext = state
               ? byId.get(state.songIds[state.index + 1]) ?? null
               : null;
-            const t = playbackProgressRef.current;
-            if (from) {
-              const to = oldNext ?? from;
+            const t = Math.min(1, Math.max(0, playbackProgressRef.current));
+            if (from && state) {
+              // Place hinge D at the current playhead (no snap).
+              let hx = from.x;
+              let hy = from.y;
+              let hz = from.z;
+              const existing = pathBendRef.current;
+              if (
+                existing &&
+                existing.fromSongId === from.song.id &&
+                existing.hinges.length > 0
+              ) {
+                const last = existing.hinges[existing.hinges.length - 1];
+                const dest =
+                  byId.get(existing.toSongId) ?? oldNext ?? from;
+                const denom = Math.max(1e-4, 1 - last.atProgress);
+                const localT = Math.min(
+                  1,
+                  Math.max(0, (t - last.atProgress) / denom)
+                );
+                hx = last.x + (dest.x - last.x) * localT;
+                hy = last.y + (dest.y - last.y) * localT;
+                hz = last.z + (dest.z - last.z) * localT;
+                pathBendRef.current = {
+                  fromSongId: from.song.id,
+                  toSongId: nearbyId,
+                  hinges: [
+                    ...existing.hinges,
+                    { x: hx, y: hy, z: hz, atProgress: t },
+                  ],
+                };
+              } else {
+                const to = oldNext ?? from;
+                hx = from.x + (to.x - from.x) * t;
+                hy = from.y + (to.y - from.y) * t;
+                hz = from.z + (to.z - from.z) * t;
+                pathBendRef.current = {
+                  fromSongId: from.song.id,
+                  toSongId: nearbyId,
+                  hinges: [{ x: hx, y: hy, z: hz, atProgress: t }],
+                };
+              }
+
               forksRef.current.push({
-                x: from.x + (to.x - from.x) * t,
-                y: from.y + (to.y - from.y) * t,
-                z: from.z + (to.z - from.z) * t,
+                x: hx,
+                y: hy,
+                z: hz,
                 oldNextId: oldNext?.song.id ?? null,
                 newNextId: nearbyId,
                 bornAt: performance.now(),
@@ -1926,6 +2083,8 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             setDrawing(true);
             hidePlayButton();
             queueIdsRef.current = [];
+            pathBendRef.current = null;
+            forksRef.current = [];
             onQueueChangeRef.current([]);
             brushRef.current = {
               radius: 0,

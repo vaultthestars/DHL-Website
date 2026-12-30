@@ -48,6 +48,10 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   const scrollAnimRef = useRef(0);
   const prevActiveIndexRef = useRef(-1);
   const trackRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const seenTrackIdsRef = useRef<Set<string>>(new Set());
+  const [freshTrackIds, setFreshTrackIds] = useState<Set<string>>(
+    () => new Set()
+  );
 
   useEffect(() => {
     visibleRef.current = visibleSongs;
@@ -73,11 +77,33 @@ export const QueueRail: React.FC<QueueRailProps> = ({
     }
 
     if (songs.length > 0) {
+      const fresh = new Set<string>();
+      if (drawing) {
+        for (const song of songs) {
+          if (!seenTrackIdsRef.current.has(song.id)) {
+            fresh.add(song.id);
+          }
+        }
+      }
+      for (const song of songs) {
+        seenTrackIdsRef.current.add(song.id);
+      }
+      // Drop ids no longer in the queue so a re-add can fly in again.
+      const live = new Set(songs.map((s) => s.id));
+      for (const id of Array.from(seenTrackIdsRef.current)) {
+        if (!live.has(id)) {
+          seenTrackIdsRef.current.delete(id);
+        }
+      }
+      setFreshTrackIds(fresh);
       setExiting(false);
       setVisibleSongs(songs);
       setHeaderCount(songs.length);
       return;
     }
+
+    seenTrackIdsRef.current.clear();
+    setFreshTrackIds(new Set());
 
     if (visibleRef.current.length === 0) {
       setVisibleSongs([]);
@@ -93,7 +119,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
       setHeaderCount(0);
       exitTimerRef.current = null;
     }, 420);
-  }, [songs]);
+  }, [songs, drawing]);
 
   useEffect(
     () => () => {
@@ -214,7 +240,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
               const removable = Boolean(onRemoveTrack);
               return (
                 <div
-                  key={`${song.id}:${index}`}
+                  key={song.id}
                   ref={(node) => {
                     if (node) {
                       trackRefs.current.set(index, node);
@@ -224,7 +250,9 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                   }}
                   className={`music-cue-2__queue-card music-cue-2__queue-card--track${
                     isActive ? " is-playing" : ""
-                  }${clickable ? " is-clickable" : ""}`}
+                  }${clickable ? " is-clickable" : ""}${
+                    freshTrackIds.has(song.id) ? " is-new" : ""
+                  }`}
                 >
                   {isActive ? (
                     <div
