@@ -286,6 +286,17 @@ export const handleSpotifyRoute = async (
       return;
     }
 
+    if (route === "sync-cue" && req.method === "POST") {
+      const body = req.body as { trackIds?: string[] };
+      const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
+      if (trackIds.length === 0) {
+        finish(400, { error: "trackIds array is required." });
+        return;
+      }
+      finish(200, await client.syncCuePlaylist(trackIds));
+      return;
+    }
+
     finish(404, { error: `Unknown Spotify route: ${route}` });
   } catch (error) {
     if (error instanceof SpotifyRateLimitError) {

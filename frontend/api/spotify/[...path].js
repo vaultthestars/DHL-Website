@@ -1373,6 +1373,24 @@ var createSpotifyClient = (store) => {
       };
     }
   };
+  const syncCuePlaylist = async (trackIds) => {
+    if (trackIds.length === 0) {
+      throw new Error("No tracks to sync.");
+    }
+    const spotifyIds = trackIds.filter((id) => isSpotifyTrackId(id));
+    if (spotifyIds.length === 0) {
+      throw new Error(
+        "These tracks aren't Spotify IDs. Connect Spotify and reload your library."
+      );
+    }
+    const playlist = await getOrCreateNowPlayingPlaylist(spotifyIds);
+    return {
+      playlistName: playlist.playlistName,
+      matchedCount: playlist.matchedCount,
+      requestedCount: trackIds.length,
+      matchedTrackIds: playlist.matchedTrackIds
+    };
+  };
   return {
     getConnectionStatus,
     buildAuthorizeUrl,
@@ -1393,6 +1411,7 @@ var createSpotifyClient = (store) => {
     verifyContributorId,
     createPlaylist,
     playCue,
+    syncCuePlaylist,
     getPlaybackState,
     disconnect: () => store.setTokens(null)
   };
@@ -1789,6 +1808,16 @@ var handleSpotifyRoute = async (route, req, res) => {
     if (route === "playback-state" && req.method === "GET") {
       const state = await client.getPlaybackState();
       finish(200, state ?? { title: "" });
+      return;
+    }
+    if (route === "sync-cue" && req.method === "POST") {
+      const body = req.body;
+      const trackIds = Array.isArray(body?.trackIds) ? body.trackIds : [];
+      if (trackIds.length === 0) {
+        finish(400, { error: "trackIds array is required." });
+        return;
+      }
+      finish(200, await client.syncCuePlaylist(trackIds));
       return;
     }
     finish(404, { error: `Unknown Spotify route: ${route}` });

@@ -48,6 +48,19 @@ export const playSpotifyCue = (
     body: JSON.stringify({ trackIds, startIndex }),
   });
 
+/**
+ * Update the MusicCue playlist order without restarting playback.
+ * Lets upcoming tracks change while the current song keeps playing.
+ */
+export const syncSpotifyCuePlaylist = (
+  trackIds: string[]
+): Promise<{ matchedCount?: number }> =>
+  fetchJson("/api/spotify/sync-cue", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ trackIds }),
+  });
+
 export type SpotifyPlaybackState = {
   persistentId: string;
   title: string;

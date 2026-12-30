@@ -1162,6 +1162,29 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     }
   };
 
+  /**
+   * Rewrite the MusicCue now-playing playlist without touching the player.
+   * Used to insert/reorder upcoming tracks mid-cue so the current song keeps playing.
+   */
+  const syncCuePlaylist = async (trackIds: string[]) => {
+    if (trackIds.length === 0) {
+      throw new Error("No tracks to sync.");
+    }
+    const spotifyIds = trackIds.filter((id) => isSpotifyTrackId(id));
+    if (spotifyIds.length === 0) {
+      throw new Error(
+        "These tracks aren't Spotify IDs. Connect Spotify and reload your library."
+      );
+    }
+    const playlist = await getOrCreateNowPlayingPlaylist(spotifyIds);
+    return {
+      playlistName: playlist.playlistName,
+      matchedCount: playlist.matchedCount,
+      requestedCount: trackIds.length,
+      matchedTrackIds: playlist.matchedTrackIds,
+    };
+  };
+
   return {
     getConnectionStatus,
     buildAuthorizeUrl,
@@ -1182,6 +1205,7 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     verifyContributorId,
     createPlaylist,
     playCue,
+    syncCuePlaylist,
     getPlaybackState,
     disconnect: () => store.setTokens(null),
   };

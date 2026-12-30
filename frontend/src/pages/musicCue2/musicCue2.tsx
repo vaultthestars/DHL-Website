@@ -38,6 +38,7 @@ import {
   loadMockSpotifyLibrary,
   loadSpotifyLibrary,
   playSpotifyCue,
+  syncSpotifyCuePlaylist,
 } from "./spotifyApi";
 import type {
   ClusterMode,
@@ -74,6 +75,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
   const [clusterMode, setClusterMode] = useState<ClusterMode>("playlist");
   const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const [lineMode, setLineMode] = useState<LineMode>("on");
+  const [nearbySongsEnabled, setNearbySongsEnabled] = useState(false);
   const [genreCacheRev, setGenreCacheRev] = useState(0);
   const genreImportRef = useRef<HTMLInputElement | null>(null);
   const [queueSongIds, setQueueSongIds] = useState<string[]>([]);
@@ -570,6 +572,55 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
     [handlePlayQueue]
   );
 
+  /** Insert a song right after the current track without interrupting playback. */
+  const handleInsertNext = useCallback(
+    (songId: string) => {
+      const current = playbackRef.current;
+      if (!current) {
+        return;
+      }
+      const playingId = current.songIds[current.index];
+      if (!playingId || songId === playingId) {
+        return;
+      }
+
+      const ids = current.songIds.filter((id) => id !== songId);
+      const playIdx = ids.indexOf(playingId);
+      if (playIdx < 0) {
+        return;
+      }
+      ids.splice(playIdx + 1, 0, songId);
+
+      const nextPlayback: QueuePlayback = {
+        ...current,
+        songIds: ids,
+        index: playIdx,
+      };
+      queueSongIdsRef.current = ids;
+      setQueueSongIds(ids);
+      playbackRef.current = nextPlayback;
+      setPlayback(nextPlayback);
+      spotifyTrackRef.current = {
+        persistentId: playingId,
+        cueIndex: playIdx,
+      };
+
+      const title = songByIdRef.current.get(songId)?.title || "track";
+      setMessage(`Next up · ${title}`);
+
+      if (current.spotifySync && status?.connected) {
+        void syncSpotifyCuePlaylist(ids).catch((error) => {
+          setMessage(
+            error instanceof Error
+              ? `${error.message} · queue updated locally`
+              : "Queue updated locally (Spotify sync failed)."
+          );
+        });
+      }
+    },
+    [status?.connected]
+  );
+
   // Starting a new draw clears the queue — stop any running playback too.
   useEffect(() => {
     if (queueSongIds.length === 0 && playback) {
@@ -841,6 +892,18 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
 
           <button
             type="button"
+            className={`music-cue-2__btn${
+              nearbySongsEnabled ? " music-cue-2__btn--filled" : ""
+            }`}
+            aria-pressed={nearbySongsEnabled}
+            title="During playback, show nearest songs as edge arrows — click to play next"
+            onClick={() => setNearbySongsEnabled((prev) => !prev)}
+          >
+            {nearbySongsEnabled ? "Nearby on" : "Nearby off"}
+          </button>
+
+          <button
+            type="button"
             className="music-cue-2__btn music-cue-2__btn--ghost"
             title="Download MusicBrainz genre cache as JSON"
             onClick={() => {
@@ -983,6 +1046,8 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
               prev && !prev.autoFollow ? { ...prev, autoFollow: true } : prev
             );
           }}
+          nearbySongsEnabled={nearbySongsEnabled}
+          onInsertNext={handleInsertNext}
           onClusterMove={handleClusterMove}
           onClusterDragStart={handleClusterDragStart}
           onClusterDragEnd={handleClusterDragEnd}
@@ -993,6 +1058,7 @@ const MusicCue2Page = ({ setPage }: { setPage: pagesetter }) => {
           drawing={drawingQueue}
           activeIndex={playback?.index ?? -1}
           activeProgress={playback ? playbackProgress : -1}
+          autoFollow={Boolean(playback?.autoFollow)}
           onSelectTrack={handleSelectQueueTrack}
         />
 

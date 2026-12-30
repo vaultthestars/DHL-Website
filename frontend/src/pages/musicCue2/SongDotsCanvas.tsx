@@ -27,6 +27,7 @@ type SongDotsCanvasProps = {
   queueSongIds: string[];
   playback: QueuePlayback | null;
   playbackProgress: number;
+  nearbySongsEnabled?: boolean;
   hoveredId: string | null;
   onHover: (songId: string | null, screenX: number, screenY: number) => void;
   onSelect: (songId: string | null) => void;
@@ -35,10 +36,32 @@ type SongDotsCanvasProps = {
   onPlayQueue: (songIds: string[]) => void;
   onBreakAutoFollow: () => void;
   onResumeAutoFollow: () => void;
+  /** Insert a song immediately after the current track (keeps playback going). */
+  onInsertNext?: (songId: string) => void;
   onClusterMove: (clusterId: string, x: number, y: number) => void;
   onClusterDragStart: (clusterId: string) => void;
   onClusterDragEnd: () => void;
 };
+
+type NearbyHit = {
+  songId: string;
+  x: number;
+  y: number;
+  radius: number;
+};
+
+type QueueForkVisual = {
+  x: number;
+  y: number;
+  z: number;
+  oldNextId: string | null;
+  newNextId: string;
+  bornAt: number;
+};
+
+const NEARBY_COUNT = 6;
+const NEARBY_EDGE_PAD = 26;
+const FORK_VISUAL_MS = 2800;
 
 const BRUSH_RADIUS = 40;
 const BRUSH_OVERSHOOT = 45;
@@ -197,6 +220,44 @@ function screenFromWorld2d(
   };
 }
 
+function rayToViewportEdge(
+  ox: number,
+  oy: number,
+  tx: number,
+  ty: number,
+  width: number,
+  height: number,
+  pad: number
+): { x: number; y: number; angle: number } | null {
+  let dx = tx - ox;
+  let dy = ty - oy;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) {
+    return null;
+  }
+  dx /= len;
+  dy /= len;
+  let tMax = Infinity;
+  if (dx > 1e-8) {
+    tMax = Math.min(tMax, (width - pad - ox) / dx);
+  } else if (dx < -1e-8) {
+    tMax = Math.min(tMax, (pad - ox) / dx);
+  }
+  if (dy > 1e-8) {
+    tMax = Math.min(tMax, (height - pad - oy) / dy);
+  } else if (dy < -1e-8) {
+    tMax = Math.min(tMax, (pad - oy) / dy);
+  }
+  if (!Number.isFinite(tMax) || tMax < 0) {
+    return null;
+  }
+  return {
+    x: ox + dx * tMax,
+    y: oy + dy * tMax,
+    angle: Math.atan2(dy, dx),
+  };
+}
+
 export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   viewMode,
   lineMode,
@@ -206,6 +267,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   queueSongIds,
   playback,
   playbackProgress,
+  nearbySongsEnabled = false,
   hoveredId,
   onHover,
   onSelect,
@@ -214,6 +276,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   onPlayQueue,
   onBreakAutoFollow,
   onResumeAutoFollow,
+  onInsertNext,
   onClusterMove,
   onClusterDragStart,
   onClusterDragEnd,
@@ -320,6 +383,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
     target3d: number;
   } | null>(null);
   const wasAutoFollowRef = useRef(false);
+  const nearbyEnabledRef = useRef(nearbySongsEnabled);
+  const nearbyHitsRef = useRef<NearbyHit[]>([]);
+  const forksRef = useRef<QueueForkVisual[]>([]);
 
   const onClusterMoveRef = useRef(onClusterMove);
   const onClusterDragStartRef = useRef(onClusterDragStart);
@@ -331,6 +397,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   const onPlayQueueRef = useRef(onPlayQueue);
   const onBreakAutoFollowRef = useRef(onBreakAutoFollow);
   const onResumeAutoFollowRef = useRef(onResumeAutoFollow);
+  const onInsertNextRef = useRef(onInsertNext);
 
   viewModeRef.current = viewMode;
   lineModeRef.current = lineMode;
@@ -340,6 +407,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   queueIdsRef.current = queueSongIds;
   playbackRef.current = playback;
   playbackProgressRef.current = playbackProgress;
+  nearbyEnabledRef.current = nearbySongsEnabled;
   onClusterMoveRef.current = onClusterMove;
   onClusterDragStartRef.current = onClusterDragStart;
   onClusterDragEndRef.current = onClusterDragEnd;
@@ -347,13 +415,21 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
   onSelectRef.current = onSelect;
   onQueueChangeRef.current = onQueueChange;
   onDrawingChangeRef.current = onDrawingChange;
+  onInsertNextRef.current = onInsertNext;
   onPlayQueueRef.current = onPlayQueue;
   onBreakAutoFollowRef.current = onBreakAutoFollow;
   onResumeAutoFollowRef.current = onResumeAutoFollow;
 
   useEffect(() => {
     needsDrawRef.current = true;
-  }, [viewMode, lineMode, queueSongIds, playback, playbackProgress]);
+  }, [
+    viewMode,
+    lineMode,
+    queueSongIds,
+    playback,
+    playbackProgress,
+    nearbySongsEnabled,
+  ]);
 
   const hidePlayButton = () => {
     const play = playBtnRef.current;
@@ -383,6 +459,17 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
       return false;
     }
     return Math.hypot(localX - play.x, localY - play.y) <= play.radius + 4;
+  };
+
+  const hitNearbyArrow = (localX: number, localY: number): string | null => {
+    const hits = nearbyHitsRef.current;
+    for (let i = hits.length - 1; i >= 0; i -= 1) {
+      const hit = hits[i];
+      if (Math.hypot(localX - hit.x, localY - hit.y) <= hit.radius) {
+        return hit.songId;
+      }
+    }
+    return null;
   };
 
   const hitFollowButton = (localX: number, localY: number) => {
@@ -426,6 +513,7 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
     if (
       hitFollowButton(localX, localY) ||
       hitPlayButton(localX, localY) ||
+      hitNearbyArrow(localX, localY) ||
       hitClusterAt(localX, localY)
     ) {
       el.style.cursor = "pointer";
@@ -1362,6 +1450,157 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
         }
       }
 
+      // Queue fork ripples (insert-next detours).
+      {
+        const now = performance.now();
+        const byId = new Map(
+          dotsRef.current.map((dot) => [dot.song.id, dot] as const)
+        );
+        forksRef.current = forksRef.current.filter(
+          (fork) => now - fork.bornAt < FORK_VISUAL_MS
+        );
+        for (const fork of forksRef.current) {
+          const age = (now - fork.bornAt) / FORK_VISUAL_MS;
+          const fade = 1 - age;
+          const fp = projectAttracted(fork);
+          const rippleR = 6 + age * 42;
+          overlayCtx.beginPath();
+          overlayCtx.arc(fp.px, fp.py, rippleR, 0, Math.PI * 2);
+          overlayCtx.strokeStyle = `rgba(120, 200, 255,${(0.55 * fade).toFixed(3)})`;
+          overlayCtx.lineWidth = 1.6;
+          overlayCtx.stroke();
+          overlayCtx.beginPath();
+          overlayCtx.arc(fp.px, fp.py, rippleR * 0.55, 0, Math.PI * 2);
+          overlayCtx.strokeStyle = `rgba(255, 255, 255,${(0.35 * fade).toFixed(3)})`;
+          overlayCtx.lineWidth = 1.1;
+          overlayCtx.stroke();
+
+          const newDot = byId.get(fork.newNextId);
+          if (newDot) {
+            const np = projectAttracted(newDot);
+            strokeQueueGrad(
+              fp.px,
+              fp.py,
+              np.px,
+              np.py,
+              2.4,
+              0.7 * fade
+            );
+          }
+          const oldDot = fork.oldNextId
+            ? byId.get(fork.oldNextId)
+            : null;
+          if (oldDot) {
+            const op = projectAttracted(oldDot);
+            overlayCtx.beginPath();
+            overlayCtx.setLineDash([5, 6]);
+            overlayCtx.strokeStyle = `rgba(255,255,255,${(0.28 * fade).toFixed(3)})`;
+            overlayCtx.lineWidth = 1.2;
+            overlayCtx.moveTo(fp.px, fp.py);
+            overlayCtx.lineTo(op.px, op.py);
+            overlayCtx.stroke();
+            overlayCtx.setLineDash([]);
+          }
+        }
+      }
+
+      // Nearby-song edge arrows during playback.
+      nearbyHitsRef.current = [];
+      if (
+        nearbyEnabledRef.current &&
+        playbackState &&
+        !drawing
+      ) {
+        const head = worldPlayhead();
+        const currentId = playbackState.songIds[playbackState.index] ?? null;
+        const origin = head ?? {
+          x: WORLD_CENTER,
+          y: WORLD_CENTER,
+          z: 0,
+        };
+        const ranked = dotsRef.current
+          .filter((dot) => dot.song.id !== currentId)
+          .map((dot) => ({
+            dot,
+            dist: Math.hypot(
+              dot.x - origin.x,
+              dot.y - origin.y,
+              dot.z - origin.z
+            ),
+          }))
+          .sort((a, b) => a.dist - b.dist)
+          .slice(0, NEARBY_COUNT);
+
+        const ox = head
+          ? projectAttracted(head).px
+          : cssW * 0.5;
+        const oy = head
+          ? projectAttracted(head).py
+          : cssH * 0.5;
+
+        for (const { dot } of ranked) {
+          const sp = projectAttracted(dot);
+          const edge = rayToViewportEdge(
+            ox,
+            oy,
+            sp.px,
+            sp.py,
+            cssW,
+            cssH,
+            NEARBY_EDGE_PAD
+          );
+          if (!edge) {
+            continue;
+          }
+          const label =
+            (dot.song.title || "Untitled").length > 22
+              ? `${(dot.song.title || "Untitled").slice(0, 21)}…`
+              : dot.song.title || "Untitled";
+          const ang = edge.angle;
+          const tipX = edge.x;
+          const tipY = edge.y;
+          const backX = tipX - Math.cos(ang) * 14;
+          const backY = tipY - Math.sin(ang) * 14;
+          const leftX = backX + Math.cos(ang + Math.PI / 2) * 7;
+          const leftY = backY + Math.sin(ang + Math.PI / 2) * 7;
+          const rightX = backX + Math.cos(ang - Math.PI / 2) * 7;
+          const rightY = backY + Math.sin(ang - Math.PI / 2) * 7;
+
+          overlayCtx.beginPath();
+          overlayCtx.moveTo(tipX, tipY);
+          overlayCtx.lineTo(leftX, leftY);
+          overlayCtx.lineTo(rightX, rightY);
+          overlayCtx.closePath();
+          overlayCtx.fillStyle = "rgba(0,0,0,0.88)";
+          overlayCtx.fill();
+          overlayCtx.strokeStyle = "rgba(255,255,255,0.92)";
+          overlayCtx.lineWidth = 1.1;
+          overlayCtx.stroke();
+
+          // Label sits just inside the edge, back along the ray.
+          const lx = tipX - Math.cos(ang) * 22;
+          const ly = tipY - Math.sin(ang) * 22;
+          overlayCtx.font =
+            "600 10px Helvetica Neue, Helvetica, Arial, sans-serif";
+          overlayCtx.textAlign = "center";
+          overlayCtx.textBaseline = "middle";
+          overlayCtx.fillStyle = "rgba(0,0,0,0.72)";
+          const metrics = overlayCtx.measureText(label);
+          const tw = metrics.width + 10;
+          const th = 16;
+          overlayCtx.fillRect(lx - tw / 2, ly - th / 2, tw, th);
+          overlayCtx.fillStyle = "rgba(255,255,255,0.92)";
+          overlayCtx.fillText(label, lx, ly);
+
+          nearbyHitsRef.current.push({
+            songId: dot.song.id,
+            x: lx,
+            y: ly,
+            radius: Math.max(16, tw * 0.5 + 4),
+          });
+        }
+      }
+
       // Play control above the first queued node (speech-bubble tail).
       // Auto-show whenever a queue exists (e.g. drawn before Spotify/library finished loading).
       const play = playBtnRef.current;
@@ -1596,6 +1835,35 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             return;
           }
 
+          const nearbyId = hitNearbyArrow(localX, localY);
+          if (nearbyId) {
+            const state = playbackRef.current;
+            const byId = new Map(
+              dotsRef.current.map((dot) => [dot.song.id, dot] as const)
+            );
+            const from = state
+              ? byId.get(state.songIds[state.index]) ?? null
+              : null;
+            const oldNext = state
+              ? byId.get(state.songIds[state.index + 1]) ?? null
+              : null;
+            const t = playbackProgressRef.current;
+            if (from) {
+              const to = oldNext ?? from;
+              forksRef.current.push({
+                x: from.x + (to.x - from.x) * t,
+                y: from.y + (to.y - from.y) * t,
+                z: from.z + (to.z - from.z) * t,
+                oldNextId: oldNext?.song.id ?? null,
+                newNextId: nearbyId,
+                bornAt: performance.now(),
+              });
+            }
+            onInsertNextRef.current?.(nearbyId);
+            needsDrawRef.current = true;
+            return;
+          }
+
           // Two touches → pinch / pan (cancel any draw).
           if (isTouch && pointersRef.current.size >= 2) {
             if (drawingRef.current) {
@@ -1669,7 +1937,9 @@ export const SongDotsCanvas: React.FC<SongDotsCanvasProps> = ({
             world.y,
             clustersRef.current
           );
-          if (cluster) {
+          // Nested genre leaves stay locked inside their meta — dragging them
+          // fights the tether/clamp and can fling the meta across the world.
+          if (cluster && !cluster.parentMetaId) {
             dragClusterRef.current = {
               id: cluster.id,
               grabDx: cluster.x - world.x,

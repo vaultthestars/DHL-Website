@@ -6,6 +6,8 @@ type QueueRailProps = {
   drawing: boolean;
   activeIndex: number;
   activeProgress: number;
+  /** When true, advancing tracks scrolls the active song to the top. */
+  autoFollow?: boolean;
   onSelectTrack?: (index: number) => void;
 };
 
@@ -26,6 +28,7 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   drawing,
   activeIndex,
   activeProgress,
+  autoFollow = false,
   onSelectTrack,
 }) => {
   const [visibleSongs, setVisibleSongs] = useState<MusicCue2Song[]>([]);
@@ -41,7 +44,8 @@ export const QueueRail: React.FC<QueueRailProps> = ({
   const visibleRef = useRef<MusicCue2Song[]>([]);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollAnimRef = useRef(0);
-  const scrollTargetRef = useRef(0);
+  const prevActiveIndexRef = useRef(-1);
+  const trackRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     visibleRef.current = visibleSongs;
@@ -101,28 +105,27 @@ export const QueueRail: React.FC<QueueRailProps> = ({
     []
   );
 
-  // While drawing, stick to the bottom; when drawing ends, spring back to top.
+  // While drawing, stick to the bottom so new picks stay in view. Otherwise free-scroll.
   useEffect(() => {
-    const el = listRef.current;
-    if (!el || (isMobile && collapsed)) {
+    if (!drawing || (isMobile && collapsed)) {
+      if (scrollAnimRef.current) {
+        cancelAnimationFrame(scrollAnimRef.current);
+        scrollAnimRef.current = 0;
+      }
       return;
     }
-    scrollTargetRef.current = drawing ? el.scrollHeight : 0;
 
     const tick = () => {
       const node = listRef.current;
       if (!node) {
         return;
       }
-      const target = drawing ? node.scrollHeight - node.clientHeight : 0;
-      scrollTargetRef.current = Math.max(0, target);
+      const target = Math.max(0, node.scrollHeight - node.clientHeight);
       const cur = node.scrollTop;
-      const next = cur + (scrollTargetRef.current - cur) * (drawing ? 0.35 : 0.14);
-      if (Math.abs(scrollTargetRef.current - next) < 0.5) {
-        node.scrollTop = scrollTargetRef.current;
-        if (drawing) {
-          scrollAnimRef.current = requestAnimationFrame(tick);
-        }
+      const next = cur + (target - cur) * 0.35;
+      if (Math.abs(target - next) < 0.5) {
+        node.scrollTop = target;
+        scrollAnimRef.current = requestAnimationFrame(tick);
         return;
       }
       node.scrollTop = next;
@@ -134,6 +137,24 @@ export const QueueRail: React.FC<QueueRailProps> = ({
     }
     scrollAnimRef.current = requestAnimationFrame(tick);
   }, [drawing, visibleSongs.length, isMobile, collapsed]);
+
+  // Auto-follow: only jump when the playing index advances (not on every re-render).
+  useEffect(() => {
+    const prev = prevActiveIndexRef.current;
+    prevActiveIndexRef.current = activeIndex;
+    if (!autoFollow || activeIndex < 0 || (isMobile && collapsed)) {
+      return;
+    }
+    if (activeIndex === prev) {
+      return;
+    }
+    const el = listRef.current;
+    const card = trackRefs.current.get(activeIndex);
+    if (!el || !card) {
+      return;
+    }
+    el.scrollTo({ top: Math.max(0, card.offsetTop - 8), behavior: "smooth" });
+  }, [activeIndex, autoFollow, isMobile, collapsed, visibleSongs.length]);
 
   if (visibleSongs.length === 0) {
     return null;
@@ -192,6 +213,13 @@ export const QueueRail: React.FC<QueueRailProps> = ({
                 <button
                   key={song.id}
                   type="button"
+                  ref={(node) => {
+                    if (node) {
+                      trackRefs.current.set(index, node);
+                    } else {
+                      trackRefs.current.delete(index);
+                    }
+                  }}
                   className={`music-cue-2__queue-card music-cue-2__queue-card--track${
                     isActive ? " is-playing" : ""
                   }${clickable ? " is-clickable" : ""}`}

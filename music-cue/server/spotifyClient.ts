@@ -914,6 +914,20 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     }
   };
 
+  /** Rewrite the now-playing playlist without restarting the player. */
+  const syncCuePlaylist = async (trackIds: string[]) => {
+    if (trackIds.length === 0) {
+      throw new Error("No tracks to sync.");
+    }
+    const playlist = await getOrCreateNowPlayingPlaylist(trackIds);
+    return {
+      playlistName: playlist.playlistName,
+      matchedCount: playlist.matchedCount,
+      requestedCount: trackIds.length,
+      matchedTrackIds: playlist.matchedTrackIds,
+    };
+  };
+
   return {
     getConnectionStatus,
     buildAuthorizeUrl,
@@ -934,6 +948,7 @@ export const createSpotifyClient = (store: SpotifySessionStore) => {
     verifyContributorId,
     createPlaylist,
     playCue,
+    syncCuePlaylist,
     getPlaybackState,
     disconnect: () => store.setTokens(null),
   };
